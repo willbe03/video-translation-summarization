@@ -221,9 +221,12 @@ def cmd_asr(args: argparse.Namespace) -> int:
             language=args.language,
             concurrency=args.concurrency,
             split_seconds=args.split_seconds,
+            whole_file=args.whole_file,
+            refresh=args.refresh,
             track=track,
         )
         extra["words"] = payload["word_count"]
+        extra.update(uploaded_bytes=payload["uploaded_bytes"], cache_hits=payload["cache_hits"])
     jobs.update_manifest(
         job,
         stage="transcribed",
@@ -234,7 +237,8 @@ def cmd_asr(args: argparse.Namespace) -> int:
     )
     emit({"job": str(job), "provider": provider, "words": payload["word_count"],
           "language": payload["language"], "audio_track": track,
-          "windows": len(payload["windows"]),
+          "windows": len(payload["windows"]), "cache_hits": payload["cache_hits"],
+          "uploaded_format": payload["uploaded_format"], "uploaded_bytes": payload["uploaded_bytes"],
           "timings": payload["timings"], "transcript": str(job / "asr" / "transcript.md")})
     return 0
 
@@ -697,12 +701,17 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--provider", choices=asr.backend_names())
     p.add_argument("--language", help="BCP-47 locale such as en-US; omit to auto-detect")
     p.add_argument("--context", help="ASR hotwords; omit to use the ones mined at acquire time")
-    p.add_argument("--concurrency", type=int, default=4)
+    p.add_argument("--concurrency", type=int,
+                   help="requests at once; defaults to what the provider tolerates (MAI: 6)")
     p.add_argument("--audio-track", type=int,
                    help="which audio track to transcribe, overriding the one chosen at acquire")
-    p.add_argument("--split-seconds", type=int,
-                   help="cut the audio even when the provider does not need it; "
-                        "faster on long media, slightly worse at the seams")
+    size = p.add_mutually_exclusive_group()
+    size.add_argument("--split-seconds", type=int,
+                      help="MAI window length in seconds, at least 30 (default 600)")
+    size.add_argument("--whole-file", action="store_true",
+                      help="send MAI one request, which is slower and must stay under two hours")
+    p.add_argument("--refresh", action="store_true",
+                   help="ignore MAI results saved by an earlier run of this job")
 
     p = plan_command("plan-segment", cmd_plan_segment, "write cue-splitting tasks")
     p.add_argument("--language")

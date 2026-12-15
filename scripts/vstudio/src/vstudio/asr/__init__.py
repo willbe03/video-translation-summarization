@@ -8,14 +8,29 @@ only has to turn one piece of audio into words.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import subprocess
+import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Callable
 
 from vstudio.asr.base import Backend, Capabilities, Window, Word
+from vstudio.asr.dispatch import dispatch
+from vstudio.asr.seams import flatten, merge_seams
+from vstudio.asr.windows import (
+    ENCODING,
+    MIN_WINDOW_SECONDS,
+    REBASE_TO_ZERO,
+    Span,
+    choose_format,
+    encode_span,
+    plan_spans,
+    track_duration,
+)
+from vstudio.cues import join_words
 from vstudio.media import extract_chunks, format_timestamp, media_duration, run
 
 _BACKENDS: dict[str, Callable[[], Backend]] = {}
@@ -147,14 +162,6 @@ def _track_codec(media: Path, track: int) -> str:
     return (result.stdout or "").strip().splitlines()[0] if result.stdout.strip() else ""
 
 
-# An Ogg Opus file whose first sample is not at time zero is refused by MAI and
-# by libsndfile alike as "Supported file format but file is malformed", and
-# ffmpeg leaves such an offset on some tracks it encodes. Every conversion is
-# rebased to zero, padding or trimming the start so word times stay on the
-# video clock, and a copied Ogg file with an offset is converted instead.
-REBASE_TO_ZERO = "aresample=async=1:first_pts=0"
-
-
 def _start_time(path: Path) -> float:
     result = subprocess.run(
         ["ffprobe", "-v", "error", "-show_entries", "format=start_time",
@@ -228,16 +235,126 @@ def transcribe(
     title: str,
     context: str = "",
     language: str | None = None,
-    concurrency: int = 4,
+    concurrency: int | None = None,
     split_seconds: int | None = None,
+    whole_file: bool = False,
+    refresh: bool = False,
     track: int = 0,
 ) -> dict[str, Any]:
     """Transcribe one media file and write words.json and transcript.md."""
     backend = load_backend(provider)
+    if split_seconds is not None and split_seconds < MIN_WINDOW_SECONDS:
+        raise RuntimeError(f"--split-seconds must be at least {MIN_WINDOW_SECONDS}")
+    windowed = backend.capabilities.window_seconds is not None
+    if (whole_file or refresh) and not windowed:
+        raise RuntimeError(f"--whole-file and --refresh apply to providers that send windows, not {provider}")
     backend.preflight()
     out_dir.mkdir(parents=True, exist_ok=True)
-    work_dir = out_dir / "work"
+    run_with = _transcribe_windows if windowed else _transcribe_track
+    payload, segments = run_with(
+        backend, media, out_dir / "work", context=context, language=language,
+        concurrency=concurrency or backend.capabilities.max_parallel, split_seconds=split_seconds,
+        whole_file=whole_file, refresh=refresh, track=track,
+    )
+    if not payload["words"]:
+        raise RuntimeError(
+            f"{provider} returned no words. Check that the media has audible speech, the "
+            f"--audio-track choice, and that {backend.capabilities.requirements} is satisfied."
+        )
+    payload = {"provider": provider, "audio_track": track, **payload, "context": context,
+               "word_count": len(payload["words"])}
+    payload["words"] = [{"index": i, **w} for i, w in enumerate(payload["words"])]
+    (out_dir / "words.json").write_text(
+        json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+    )
+    lines = [f"# Transcript: {title}", "", f"ASR hotwords: {context}", ""]
+    for start, end, text in segments:
+        lines.append(f"[{format_timestamp(start)}–{format_timestamp(end)}] {text}")
+    (out_dir / "transcript.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return payload
 
+
+def _cache_key(backend: Backend, media: Path, track: int, span: Span,
+               fmt: tuple[str, str, int], context: str, language: str | None) -> str:
+    """Same source, window, encoding and request options give the same answer."""
+    info = media.stat()
+    material = [getattr(backend, "cache_tag", backend.capabilities.name), str(media.resolve()),
+                info.st_size, info.st_mtime_ns, track, round(span.start, 6), round(span.end, 6),
+                list(fmt), list(ENCODING), context, language]
+    return hashlib.sha256(json.dumps(material).encode("utf-8")).hexdigest()
+
+
+def _transcribe_windows(backend: Backend, media: Path, work_dir: Path, *, context: str,
+                        language: str | None, concurrency: int, split_seconds: int | None,
+                        whole_file: bool, refresh: bool, track: int):
+    caps = backend.capabilities
+    timings: dict[str, float] = {}
+    started = time.monotonic()
+    duration = track_duration(media, track)
+    seconds = None if whole_file else (split_seconds or caps.window_seconds)
+    spans = plan_spans(duration, seconds=seconds, overlap=caps.window_overlap)
+    longest = max(span.end - span.start for span in spans)
+    if caps.max_whole_file_seconds and longest >= caps.max_whole_file_seconds:
+        raise RuntimeError(f"a {longest:.0f}s request is over the {caps.max_whole_file_seconds:.0f}s "
+                           f"{caps.name} accepts; drop --whole-file or use a shorter --split-seconds")
+    fmt = choose_format(caps)
+    timings["plan"] = round(time.monotonic() - started, 3)
+
+    encoding: list[float] = []
+    work_dir.mkdir(parents=True, exist_ok=True)
+    started = time.monotonic()
+    with tempfile.TemporaryDirectory(dir=work_dir, prefix="windows-") as scratch:
+        def prepare(span: Span) -> Window | None:
+            began = time.monotonic()
+            path = encode_span(media, span, Path(scratch), track=track, fmt=fmt,
+                               last=span is spans[-1])
+            encoding.append(time.monotonic() - began)
+            return path and Window(span.index, path, span.start, span.end - span.start)
+
+        results = dispatch(
+            backend, spans, prepare=prepare, cache_dir=work_dir / "cache",
+            key=lambda span: _cache_key(backend, media, track, span, fmt, context, language),
+            context=context, language=language, concurrency=concurrency, refresh=refresh,
+        )
+    timings["transcribe"] = round(time.monotonic() - started, 3)
+    timings["encode"] = round(sum(encoding), 3)
+
+    started = time.monotonic()
+    groups = merge_seams([[w.shifted(r.window.offset) for w in r.words] for r in results],
+                         [span.index * seconds for span in spans[1:]], caps.window_overlap)
+    words = [w.as_dict() for w in flatten(groups)]
+    timings["merge"] = round(time.monotonic() - started, 3)
+
+    cores = [(span.index * seconds if span.index else 0.0,
+              (span.index + 1) * seconds if span is not spans[-1] else duration) for span in spans] \
+        if seconds else [(0.0, duration)]
+    segments = [(start, end, join_words([w.as_dict() for w in group]))
+                for (start, end), group in zip(cores, groups)]
+    windows = [
+        {"index": r.window.index, "start": round(r.window.offset, 3),
+         "duration": round(r.window.duration, 3), "words": len(group),
+         "seconds": round(r.seconds, 3), "cached": r.cached, "bytes": r.uploaded_bytes,
+         "attempts": 0 if r.cached else r.extra.get("attempts", 1)}
+        for r, group in zip(results, groups)
+    ]
+    # A window of music or silence has no locale, and its language is only a default.
+    detected = next((str(r.extra.get("language") or "") for r in results if r.extra.get("locale")), "")
+    return {
+        "uploaded_format": fmt[1].lstrip("."),
+        "uploaded_bytes": sum(r.uploaded_bytes for r in results),
+        "cache_hits": sum(r.cached for r in results),
+        "window_seconds": seconds,
+        "language": detected,
+        "duration": round(duration, 3),
+        "windows": windows,
+        "timings": timings,
+        "words": words,
+    }, segments
+
+
+def _transcribe_track(backend: Backend, media: Path, work_dir: Path, *, context: str,
+                      language: str | None, concurrency: int, split_seconds: int | None,
+                      track: int, **_unused):
     timings: dict[str, float] = {}
     started = time.monotonic()
     audio = extract_audio(media, work_dir / "audio.wav", track=track,
@@ -255,17 +372,13 @@ def transcribe(
     timings["transcribe"] = round(time.monotonic() - started, 3)
 
     words: list[dict[str, Any]] = []
-    segments: list[dict[str, Any]] = []
+    segments: list[tuple[float, float, str]] = []
     detected = ""
     per_window: list[dict[str, Any]] = []
     for window, (text, window_words, extra, elapsed) in zip(windows, results):
         detected = detected or str(extra.get("language") or "")
-        for word in window_words:
-            shifted = word.shifted(window.offset)
-            words.append({"index": len(words), **shifted.as_dict()})
-        segments.append(
-            {"start": window.offset, "end": window.offset + window.duration, "text": text}
-        )
+        words.extend(word.shifted(window.offset).as_dict() for word in window_words)
+        segments.append((window.offset, window.offset + window.duration, text))
         per_window.append(
             {
                 "index": window.index,
@@ -275,34 +388,13 @@ def transcribe(
                 "seconds": round(elapsed, 3),
             }
         )
-
-    if not words:
-        raise RuntimeError(
-            f"{provider} returned no words. Check that the media has audible speech "
-            f"and that {backend.capabilities.requirements} is satisfied."
-        )
-
-    payload = {
-        "provider": provider,
-        "audio_track": track,
+    return {
         "uploaded_format": audio.suffix.lstrip("."),
         "uploaded_bytes": audio.stat().st_size,
+        "cache_hits": 0,
         "language": detected,
-        "context": context,
         "duration": round(sum(w.duration for w in windows), 3),
-        "word_count": len(words),
         "windows": per_window,
         "timings": timings,
         "words": words,
-    }
-    (out_dir / "words.json").write_text(
-        json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
-    )
-    lines = [f"# Transcript: {title}", "", f"ASR hotwords: {context}", ""]
-    for segment in segments:
-        lines.append(
-            f"[{format_timestamp(segment['start'])}–{format_timestamp(segment['end'])}] "
-            f"{segment['text']}"
-        )
-    (out_dir / "transcript.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
-    return payload
+    }, segments

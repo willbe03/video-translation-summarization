@@ -129,10 +129,12 @@ If the source language matters and the user told you, pass a locale:
 selected audio and detected speech, not the title or description. A translated
 video page does not establish the language spoken in the recording.
 
-What goes to the endpoint is the chosen track. A track already in a codec the
-endpoint takes, and under 192 kbps, is copied rather than re-encoded. Anything
-richer or in another codec is converted once to 192 kbps Opus. The output
-reports `uploaded_format` and `uploaded_bytes`.
+MAI gets the chosen track as ten-minute windows of 48 kbps mono Opus, cut
+straight from the media with a one-second overlap at each seam and sent six at
+a time; shorter media is one request. Each finished window is saved in the
+job. If `asr` fails, run the same command again and it sends only the
+windows that are missing; `--refresh` sends them all. The output reports
+`windows`, `cache_hits`, `uploaded_format` and `uploaded_bytes`.
 
 ## Subtitles: glossary and segment, translate, proofread, cohere, render, verify
 
@@ -435,10 +437,9 @@ the task count.
   speech it needs. Set once at install, so you rarely pass it.
 - `--audio-track N` on `asr` transcribes a different track than the one chosen
   at acquire time.
-- `--split-seconds` on `asr` cuts the audio for a provider that would otherwise
-  take the whole file. It is faster on long media and slightly worse at the
-  seams, so use it when the user cares more about wall clock than the last
-  percent of accuracy.
+- `--split-seconds` on `asr` changes the MAI window length from 600 seconds
+  (at least 30). `--whole-file` sends MAI one request instead; it is slower
+  and refused at two hours.
 - `--no-page-text` on the translate and proofread plans drops the video page
   description, which is otherwise offered to workers as a spelling reference
   for names.

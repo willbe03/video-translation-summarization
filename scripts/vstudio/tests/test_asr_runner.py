@@ -279,7 +279,7 @@ def test_the_declared_content_type_matches_what_was_uploaded():
     as audio/wav is refused rather than transcribed."""
     from vstudio.asr.mai import MaiBackend, content_type
 
-    for codec, suffix in MaiBackend.capabilities.accepts_codecs:
+    for codec, suffix, _ in MaiBackend.capabilities.convert_to:
         assert content_type(Path(f"a{suffix}")) != "application/octet-stream", codec
     assert content_type(Path("a.wav")) == "audio/wav"
 

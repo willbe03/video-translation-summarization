@@ -48,8 +48,8 @@ class Window:
 class Capabilities:
     name: str
     # True when the backend cannot accept a whole file and the runner must cut
-    # the audio first. MAI takes the whole file; the local Qwen model has a
-    # context limit and needs 45-second pieces.
+    # the audio first. The local Qwen model has a context limit and needs
+    # 45-second pieces. MAI is cut by window_seconds below instead.
     needs_segmentation: bool
     # Seconds per piece when the runner cuts. Ignored when it does not.
     segment_seconds: int | None
@@ -85,6 +85,11 @@ class Capabilities:
     # A copy larger than this is converted regardless, so a lossless
     # multichannel track cannot blow past what the endpoint accepts.
     max_upload_bytes: int | None = None
+    # A backend with a window length takes compressed windows cut straight
+    # from the source and transcribed at once, padded by the overlap at each
+    # seam. None keeps the single-track path above.
+    window_seconds: int | None = None
+    window_overlap: float = 0.0
     extras: tuple[str, ...] = field(default_factory=tuple)
 
 

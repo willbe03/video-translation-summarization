@@ -30,6 +30,9 @@ API_VERSION = "2025-10-15"
 # Azure Speech rejects a phraseList keyword longer than this.
 MAX_KEYWORD_CHARS = 50
 MAI_MODEL_NAME = "MAI-Transcribe-2"
+# Measured on Mandarin speech against PCM: identical text at 48 kbps mono Opus,
+# a fifth of the bytes, which is what a slow uplink notices.
+OPUS_BITRATE = 48_000
 SECONDS_PER_MS = 0.001
 
 _LANG_NAMES = {
@@ -93,9 +96,7 @@ class _MaiError(RuntimeError):
     pass
 
 
-# Audio is uploaded as 16 kHz mono PCM, 32 KB per second of speech, so an hour
-# is roughly 110 MB going up before any transcribing starts. A fixed timeout
-# was fine for a five minute clip and failed a long one on a slow link.
+# Bound idle time using both the actual encoded size and the speech duration.
 # The socket timeout bounds idle time, not the whole request: an upload that
 # keeps sending never trips it, and the long idle stretch is the server
 # transcribing after the upload, which grows with the audio's length. A twenty
@@ -143,6 +144,7 @@ def transcribe_audio(
     timeout_s: int | None = None,
     max_retries: int = 3,
     duration_s: float | None = None,
+    stats: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Transcribe a single audio file and return the full MAI JSON response.
 
@@ -183,6 +185,8 @@ def transcribe_audio(
     last_error: Exception | None = None
     timeouts = 0
     for attempt in range(max_retries + 1):
+        if stats is not None:
+            stats["attempts"] = attempt + 1
         request = urllib.request.Request(
             quoted_endpoint,
             data=bytes(body),
@@ -322,38 +326,29 @@ class MaiBackend:
         name="mai",
         needs_segmentation=False,
         segment_seconds=None,
-        # The Fast Transcription endpoint answers several requests at once; six
-        # is what stayed clear of 429 across the runs this was built against.
+        # Six concurrent 80-second requests finished in 1.3 s with no 429,
+        # against 1.9 s for four and 2.8 s for two.
         max_parallel=6,
         returns_word_times=True,
         requirements="MAI_SPEECH_KEY and MAI_SPEECH_REGION in the environment",
-        prefers_whole_file=True,
-        # Azure documents a hard 500 MB and five hour limit and recommends
-        # staying under 300 MB and two hours for consistent speed. At 32 KB per
-        # second that size guidance binds at about two and a half hours, so two
-        # hours is the point where cutting beats risking the whole request.
+        prefers_whole_file=False,
+        # REST 2025-10-15 specifies <2 hours and <250 MB. Normal requests
+        # are much shorter; these ceilings also apply to manual overrides.
         max_whole_file_seconds=7200,
-        # Documented as accepted by the endpoint. Web video is almost always
-        # Opus or AAC already, so the usual case uploads a tenth of the bytes
-        # and skips a decode and re-encode of the speech entirely.
-        # Measured against the endpoint rather than taken from its
-        # documentation, which lists AAC among the accepted codecs but rejects
-        # it in both an MP4 container and raw ADTS with "Format not
-        # recognised". WAV, FLAC, MP3 and Opus in OGG all transcribe.
-        accepts_codecs=(("opus", ".ogg"), ("mp3", ".mp3"), ("flac", ".flac")),
-        # Speech carries no detail past this that a recogniser can use, so a
-        # richer track is worth converting rather than uploading whole.
-        passthrough_max_bitrate=192_000,
-        # Opus stands in for the AAC the endpoint will not take. It is at least
-        # as good per bit for speech, and 192k is generous for it. Two hours is
-        # about 170 MB, inside every documented limit. MP3 follows because
-        # libopus is optional in some ffmpeg builds while libmp3lame is
-        # everywhere, and the endpoint takes both.
-        convert_to=(("libopus", ".ogg", 192_000), ("libmp3lame", ".mp3", 192_000)),
-        # The endpoint refuses anything over 500 MB; stopping well short leaves
-        # room for the multipart envelope and a slow link.
-        max_upload_bytes=300 * 1024 * 1024,
+        # The model rejects AAC in MP4 or ADTS and Opus in WebM ("Format not
+        # recognised"); Ogg Opus, MP3, FLAC and PCM WAV transcribe. So every
+        # window is encoded, and the fallbacks cover ffmpeg builds without libopus.
+        convert_to=(("libopus", ".ogg", OPUS_BITRATE), ("libmp3lame", ".mp3", 64_000)),
+        max_upload_bytes=250_000_000,
+        # Response time grows with the audio, so ten-minute windows sent six at
+        # a time beat one long request. A one-second overlap lets the seam be
+        # matched instead of guessed.
+        window_seconds=600,
+        window_overlap=1.0,
     )
+
+    # Cached window results are reused only for the same model and options.
+    cache_tag = f"{MAI_MODEL_NAME}/{API_VERSION}/words/clean"
 
     def preflight(self) -> None:
         mai_api_key()
@@ -378,11 +373,15 @@ class MaiBackend:
         return detail
 
     def transcribe(self, window, *, context, language):
+        if (window.duration >= self.capabilities.max_whole_file_seconds
+                or window.path.stat().st_size >= self.capabilities.max_upload_bytes):
+            raise RuntimeError("MAI upload too large; use a shorter --split-seconds interval")
+        stats: dict[str, Any] = {}
         payload = transcribe_audio(
             window.path,
             phrases=_phrases_from_context(context),
             locale=language,
-            duration_s=window.duration,
+            duration_s=window.duration, stats=stats,
         )
         words = [
             Word(w["text"], w["start_time"], w["end_time"]) for w in extract_words(payload)
@@ -390,5 +389,5 @@ class MaiBackend:
         return (
             combined_phrase_text(payload),
             words,
-            {"locale": detected_language(payload), "language": _map_language_name(payload)},
+            {**stats, "locale": detected_language(payload), "language": _map_language_name(payload)},
         )
