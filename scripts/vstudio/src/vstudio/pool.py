@@ -28,6 +28,14 @@ COMMAND_ENV = "VSTUDIO_WORKER_COMMAND"
 DEFAULT_TIMEOUT = 900
 # Without a configured concurrency, a long stage still starts no more than this.
 DEFAULT_LIMIT = 20
+# On the cheap tiers a worker this many times slower than the median of those
+# that finished, and past the floor, is stopped and started again once. A
+# provider stall once held one note taker for 338 s while the rest took 43 s.
+STALL_FACTOR = 3.0
+STALL_FLOOR = 120.0
+STALL_SAMPLE = 3
+STALL_TIERS = ("light", "standard")
+STOPPED = "stopped for slowness: "
 # Stages whose results can be judged one task at a time; the rest only have to
 # write something, and their apply judges the set.
 TASK_CHECKS: dict[str, Callable[[Path], dict[str, Any]]] = {
@@ -109,7 +117,8 @@ class _Workers:
         self.live: set[subprocess.Popen] = set()
         self.stopped = False
 
-    def run(self, argv: list[str], log: Path, timeout: float) -> tuple[int | None, str]:
+    def run(self, argv: list[str], log: Path, timeout: float,
+            handle: dict[str, Any]) -> tuple[int | None, str]:
         with log.open("w", encoding="utf-8") as out:
             with self.lock:  # nothing starts once the run is being stopped
                 if self.stopped:
@@ -117,14 +126,27 @@ class _Workers:
                 process = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=out,
                                            stderr=subprocess.STDOUT, start_new_session=True)
                 self.live.add(process)
+                handle["process"] = process
             try:
-                return process.wait(timeout=timeout), ""
+                code = process.wait(timeout=timeout)
+                return code, handle.get("stalled", "")
             except subprocess.TimeoutExpired:
                 self.kill(process)
                 return None, f"timed out after {timeout:.0f}s"
             finally:
                 with self.lock:
                     self.live.discard(process)
+
+    def stall(self, handle: dict[str, Any], why: str) -> bool:
+        """Stop one worker that is running far slower than the rest; False if it
+        had not started or had already ended."""
+        with self.lock:
+            process = handle.get("process")
+            if process is None or process.poll() is not None:
+                return False
+            handle["stalled"] = why
+        self.kill(process)
+        return True
 
     @staticmethod
     def kill(process: subprocess.Popen) -> None:
@@ -144,6 +166,9 @@ class _Workers:
 def _judge(directory: Path, check: Callable | None, before: tuple | None,
            code: int | None, note: str, log: Path) -> tuple[bool, str, int]:
     """(passed, problem, citations normalized) for one finished attempt."""
+    # A worker that exited on its own just as it was stopped is judged on what it wrote.
+    if note.startswith(STOPPED) and code != 0:
+        return False, note, 0
     result = _result(directory)
     if result is None or _stamp(directory) == before:
         tail = log.read_text(encoding="utf-8", errors="replace")[-300:].strip()
@@ -164,7 +189,8 @@ def _judge(directory: Path, check: Callable | None, before: tuple | None,
 def run_stage(job: Path, stage: str, *, template: str | None = None,
               concurrency: int | None = None, retries: int = 1,
               timeout: float = DEFAULT_TIMEOUT, only: list[str] | None = None,
-              rerun: bool = False) -> dict[str, Any]:
+              rerun: bool = False, stall_factor: float = STALL_FACTOR,
+              stall_floor: float = STALL_FLOOR) -> dict[str, Any]:
     template = template or os.environ.get(COMMAND_ENV)
     if not template:
         raise RuntimeError(f"no worker command: pass --command or set it once with "
@@ -175,7 +201,11 @@ def run_stage(job: Path, stage: str, *, template: str | None = None,
         directories = [d for d in directories if d.name in wanted]
         if missing := wanted - {d.name for d in directories}:
             raise RuntimeError(f"no {stage} task named {', '.join(sorted(missing))}")
-    model, effort = agents.tier(agents.tier_of(tasks.STAGES[stage].agent))
+    tier_name = agents.tier_of(tasks.STAGES[stage].agent)
+    model, effort = agents.tier(tier_name)
+    if stall_factor < 0 or stall_floor < 0:
+        raise RuntimeError("--stall-factor and --stall-floor cannot be negative")
+    restart_slow = bool(stall_factor) and tier_name in STALL_TIERS
     command(template, directories[0] / tasks.BRIEF if directories else Path("brief.md"),
             model=model, effort=effort)  # refuse a bad template before anything runs
     check = TASK_CHECKS.get(stage)
@@ -187,6 +217,8 @@ def run_stage(job: Path, stage: str, *, template: str | None = None,
 
     workers = _Workers()
     attempts: dict[str, int] = {}
+    restarted: set[str] = set()
+    finished: list[float] = []
     failed: list[dict[str, str]] = []
     began = time.time()
     total = len(pending)
@@ -198,33 +230,55 @@ def run_stage(job: Path, stage: str, *, template: str | None = None,
     previous = (signal.signal(signal.SIGTERM, stop)
                 if threading.current_thread() is threading.main_thread() else None)
     with ThreadPoolExecutor(max_workers=limit) as pool:
-        running: dict[Any, tuple[Path, float, Path, tuple | None]] = {}
+        running: dict[Any, tuple[Path, float, Path, tuple | None, dict[str, Any]]] = {}
 
         def launch(directory: Path) -> None:
             attempts[directory.name] = attempts.get(directory.name, 0) + 1
             log = directory / f"worker-{len(list(directory.glob('worker-*.log'))) + 1}.log"
             argv = command(template, directory / tasks.BRIEF, model=model, effort=effort)
             before = _stamp(directory)
-            running[pool.submit(workers.run, argv, log, timeout)] = (
-                directory, time.time(), log, before)
+            handle: dict[str, Any] = {}
+            running[pool.submit(workers.run, argv, log, timeout, handle)] = (
+                directory, time.time(), log, before, handle)
+
+        def stop_stalled() -> None:
+            if not restart_slow or len(finished) < STALL_SAMPLE:
+                return
+            ordered = sorted(finished)
+            middle = len(ordered) // 2
+            median = ordered[middle] if len(ordered) % 2 else (ordered[middle - 1] + ordered[middle]) / 2
+            limit_seconds = max(stall_floor, stall_factor * median)
+            now = time.time()
+            for directory, started, _, _, handle in running.values():
+                if directory.name not in restarted and now - started > limit_seconds:
+                    why = (f"{STOPPED}{now - started:.0f}s, slower than {stall_factor:g} "
+                           f"times the {median:.0f}s median")
+                    if workers.stall(handle, why):
+                        restarted.add(directory.name)
 
         try:
             while pending and len(running) < limit:
                 launch(pending.popleft())
             while running:
-                done, _ = wait(running, return_when=FIRST_COMPLETED)
+                done, _ = wait(running, timeout=1.0 if restart_slow else None,
+                               return_when=FIRST_COMPLETED)
                 for future in done:
-                    directory, started, log, before = running.pop(future)
+                    directory, started, log, before, handle = running.pop(future)
                     code, note = future.result()
                     ok, problem, normalized = _judge(directory, check, before, code, note, log)
                     tasks.record_attempt(directory, ok=ok, started=started, exit=code,
                                          normalized=normalized, problem=problem)
-                    if not ok and attempts[directory.name] <= retries:
+                    if ok:
+                        finished.append(time.time() - started)
+                    # A restart for slowness does not use up the retries.
+                    allowed = retries + (1 if directory.name in restarted else 0)
+                    if not ok and attempts[directory.name] <= allowed:
                         pending.appendleft(directory)
                     elif not ok:
                         failed.append({"task": directory.name, "problem": problem, "log": str(log)})
                 while pending and len(running) < limit:
                     launch(pending.popleft())
+                stop_stalled()
         except BaseException:
             workers.kill_all()
             raise
@@ -237,9 +291,11 @@ def run_stage(job: Path, stage: str, *, template: str | None = None,
     jobs.record_timing(job, f"workers-{stage}", seconds, started=round(began, 3), tasks=total,
                        attempts=sum(attempts.values()), concurrency=limit,
                        **({"retried": ",".join(retried)} if retried else {}),
+                       **({"restarted": ",".join(sorted(restarted))} if restarted else {}),
                        **({"failed": len(failed)} if failed else {}))
     return {"stage": stage, "ok": not failed, "tasks": total, "skipped": skipped,
             "attempts": sum(attempts.values()), "concurrency": limit, "retried": retried,
+            "restarted": sorted(restarted),
             "failed": failed, "seconds": round(seconds, 3),
             "next": f"vstudio apply-{stage} {job}" if not failed else
                     f"read the logs; rerun with --only {','.join(f['task'] for f in failed)}"}

@@ -23,7 +23,8 @@ log = task.parent / "fake-calls.jsonl"
 with log.open("a") as out:
     out.write(json.dumps({"task": task.name, "argv": sys.argv[2:], "start": time.time()}) + "\n")
 attempt = sum(1 for line in log.read_text().splitlines() if json.loads(line)["task"] == task.name)
-time.sleep(step.get("sleep", 0.05))
+sleeps = step.get("sleeps", [step.get("sleep", 0.05)])
+time.sleep(sleeps[min(attempt, len(sleeps)) - 1])
 answers = step.get("answers", [step.get("answer", "DEFAULT")])
 answer = answers[min(attempt, len(answers)) - 1]
 if answer is not None:
@@ -248,3 +249,47 @@ def test_a_refusal_fails_a_stage_without_a_task_check(transcribed, tmp_path):
     result = pool.run_stage(transcribed, "translate", template=f"{sys.executable} {script} {{brief}}",
                             concurrency=2)
     assert result["ok"] and result["retried"] == ["000"]
+
+
+def test_a_cheap_worker_far_slower_than_the_rest_is_restarted_once(stage):
+    slow = stage.directories[0].name
+    plans = {d.name: {"sleep": 0.05} for d in stage.directories}
+    plans[slow] = {"sleeps": [30, 0.05]}
+    began = time.monotonic()
+    result = stage(plans, concurrency=4, stall_floor=0.5)
+    assert time.monotonic() - began < 10
+    assert result["ok"] and result["restarted"] == [slow] and result["retried"] == [slow]
+    rows = [json.loads(line) for line in (stage.root / tasks.ATTEMPTS).read_text().splitlines()]
+    stopped = [r for r in rows if r["task"] == slow and not r["ok"]]
+    assert len(stopped) == 1 and "slower than" in stopped[0]["problem"]
+
+
+def test_negative_stall_settings_are_refused(stage):
+    with pytest.raises(RuntimeError, match="negative"):
+        stage({}, concurrency=4, stall_factor=-1)
+
+
+def test_a_task_is_restarted_for_slowness_only_once(stage):
+    slow = stage.directories[0].name
+    plans = {d.name: {"sleep": 0.05} for d in stage.directories}
+    plans[slow] = {"sleeps": [30, 30]}
+    result = stage(plans, concurrency=4, stall_floor=0.5, timeout=2, retries=0)
+    assert [c["task"] for c in calls(stage.root)].count(slow) == 2
+    assert "timed out" in result["failed"][0]["problem"]
+
+
+def test_no_restart_before_three_workers_have_finished(stage):
+    names = [d.name for d in stage.directories][:3]
+    plans = {name: {"sleep": 0.05 if i < 2 else 1.5} for i, name in enumerate(names)}
+    result = stage(plans, concurrency=4, stall_floor=0.5, only=names)
+    assert result["restarted"] == [] and result["attempts"] == 3
+
+
+def test_deep_stages_are_never_restarted_for_slowness(stage, monkeypatch):
+    monkeypatch.setitem(tasks.STAGES, "summarize",
+                        tasks.Stage("summarize", "vstudio-worker-deep", "note", tasks.RESULT_MARKDOWN))
+    slow = stage.directories[0].name
+    plans = {d.name: {"sleep": 0.05} for d in stage.directories}
+    plans[slow] = {"sleeps": [1.5, 0.05]}
+    result = stage(plans, concurrency=4, stall_floor=0.5)
+    assert result["restarted"] == []

@@ -37,6 +37,15 @@ Only the summary notes are checked one task at a time; for every other stage
 the pool checks that a result was written and is not a refusal, and `apply`
 judges the set.
 
+On the light and standard tiers, a worker still running at three times the
+median time of the ones that already finished in this run, and at least two
+minutes, is stopped and started again once. The median waits for three
+finished workers. The restart does not use up `--retries`, a task is
+restarted for slowness only once, and the output lists it under `restarted`
+as well as `retried`.
+Deep stages vary too much for this and are left alone. `--stall-factor 0`
+turns it off.
+
 ## The worker command
 
 The command is set once at install. Put it on one line. Nothing runs it

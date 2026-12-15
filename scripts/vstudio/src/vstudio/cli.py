@@ -564,6 +564,7 @@ def cmd_run_workers(args: argparse.Namespace) -> int:
         args.job, args.stage, template=args.command,
         concurrency=args.concurrency or pipeline._concurrency(None), retries=args.retries,
         timeout=args.timeout, only=args.only.split(",") if args.only else None, rerun=args.rerun,
+        stall_factor=args.stall_factor, stall_floor=args.stall_floor,
     )
     emit(result)
     return 0 if result["ok"] else 1
@@ -858,6 +859,12 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--only", help="comma-separated task names, such as 003,007")
     p.add_argument("--rerun", action="store_true",
                    help="run every task again, including those that already pass")
+    p.add_argument("--stall-factor", type=float, default=pool.STALL_FACTOR,
+                   help="on the light and standard tiers, restart once a worker this many times "
+                        "slower than the median of this run's finished ones; 0 turns it off")
+    p.add_argument("--stall-floor", type=float, default=pool.STALL_FLOOR,
+                   help=f"never restart a worker before this many seconds "
+                        f"(default {pool.STALL_FLOOR:g})")
 
     p = sub.add_parser("check-task", help="check one worker's result as soon as it ends")
     p.add_argument("task", help="the task's brief.md or its directory")
