@@ -17,7 +17,7 @@ from typing import Any, Mapping, Sequence
 
 from vstudio import glossary, prompts, tasks
 from vstudio.media import media_resolution
-from vstudio.timestamps import FORBIDDEN_HINT, forbidden_citations, iter_timestamps
+from vstudio.timestamps import FORBIDDEN_HINT, canonicalize_citations, forbidden_citations, iter_timestamps
 from vstudio.cues import (
     HANGING_SECONDS,
     apply_translations,
@@ -98,9 +98,10 @@ def _wave_plan(count: int, concurrency: int | None) -> dict[str, Any]:
         "waves": -(-count // concurrency),
         "dispatch_at_once": concurrency,
         "note": (
-            f"this harness runs {concurrency} workers at a time, so dispatch the brief "
-            f"list in groups of {concurrency} and wait for each group before starting the "
-            f"next. Run apply once, after the last group."
+            f"this harness runs {concurrency} workers at a time, so keep at most "
+            f"{concurrency} running. Start the next brief as soon as one finishes if your "
+            f"harness file shows how; otherwise dispatch in groups of {concurrency} and wait "
+            f"for each group. Run apply once, after the last brief."
         ),
     }
 # Neighbours shown around a proofreading batch so a fix at a seam can see what
@@ -814,6 +815,27 @@ def _clock(seconds: float) -> str:
     return f"{whole // 60:02d}:{whole % 60:02d}"
 
 
+def check_summarize_task(directory: Path) -> dict[str, Any]:
+    """One part's notes, checked the way apply checks them.
+
+    Loose spellings of a single time are rewritten to (MM:SS) in the result
+    file first, since the time they name is not in doubt. What is left is a
+    citation in a form that is, or a stretch of speech with no citation.
+    """
+    text, normalized = canonicalize_citations(tasks.read_text_result(directory))
+    if normalized:
+        tasks.rewrite_text_result(directory, text)
+    holes: list[str] = []
+    payload = directory / tasks.PAYLOAD
+    if payload.is_file():
+        rows = [json.loads(line) for line in payload.read_text(encoding="utf-8").splitlines()
+                if line.strip()]
+        holes = [f"{_clock(start)}-{_clock(end)}" for start, end in
+                 uncited_stretches(rows, cited_spans(text), limit=SUMMARY_MAX_UNCITED_SECONDS)]
+    return {"task": directory.name, "text": text, "normalized": normalized,
+            "misformatted": forbidden_citations(text), "holes": holes}
+
+
 def apply_summarize(job: Path, *, allow_gaps: bool = False) -> dict[str, Any]:
     """Collect the notes, refusing a part that skipped a stretch of speech.
 
@@ -825,19 +847,16 @@ def apply_summarize(job: Path, *, allow_gaps: bool = False) -> dict[str, Any]:
     notes: list[dict[str, Any]] = []
     holes: list[str] = []
     misformatted: list[str] = []
+    normalized = 0
     for index, directory in enumerate(tasks.task_dirs(job, "summarize")):
         meta = json.loads((directory / "meta.json").read_text(encoding="utf-8"))
-        text = tasks.read_text_result(directory)
-        if found := forbidden_citations(text):
-            misformatted.append(_forbidden_note(directory.name, found))
-        payload = directory / tasks.PAYLOAD
-        if payload.is_file():
-            rows = [json.loads(line) for line in payload.read_text(encoding="utf-8").splitlines()
-                    if line.strip()]
-            cited = cited_spans(text)
-            for start, end in uncited_stretches(rows, cited, limit=SUMMARY_MAX_UNCITED_SECONDS):
-                holes.append(f"{directory.name} ({_clock(start)}-{_clock(end)})")
-        notes.append({"part": index, "start": meta["start"], "end": meta["end"], "notes": text})
+        checked = check_summarize_task(directory)
+        normalized += checked["normalized"]
+        if checked["misformatted"]:
+            misformatted.append(_forbidden_note(directory.name, checked["misformatted"]))
+        holes.extend(f"{directory.name} ({hole})" for hole in checked["holes"])
+        notes.append({"part": index, "start": meta["start"], "end": meta["end"],
+                      "notes": checked["text"]})
     if misformatted:
         raise RuntimeError(
             f"notes cite in a form other than (MM:SS): {'; '.join(misformatted)}. "
@@ -852,7 +871,7 @@ def apply_summarize(job: Path, *, allow_gaps: bool = False) -> dict[str, Any]:
             f"apply with --allow-gaps and say so in the report."
         )
     _write(job, notes, "summary", "notes.json")
-    result: dict[str, Any] = {"parts": len(notes)}
+    result: dict[str, Any] = {"parts": len(notes), "citations_normalized": normalized}
     if holes:
         result["uncited_stretches"] = holes
     return result
@@ -879,7 +898,7 @@ def plan_synthesize(job: Path, *, language: str, instructions: str = "") -> dict
 
 def apply_synthesize(job: Path) -> Path:
     directory = tasks.task_dirs(job, "synthesize")[0]
-    text = tasks.read_text_result(directory)
+    text, _ = canonicalize_citations(tasks.read_text_result(directory))
     if found := forbidden_citations(text):
         raise RuntimeError(
             f"the summary cites in a form other than (MM:SS): "

@@ -37,6 +37,33 @@ FORBIDDEN_HINT = ("If one of these is not a citation, such as a ratio, a score o
                   "day, write it without brackets.")
 
 
+# A bracket that names one time beyond doubt, in a loose spelling: full-width
+# brackets, colon or digits, spaces inside, or h:mm:ss. Rewriting these leaves
+# every time as it was. Ranges, several times in one bracket, words beside the
+# time and other bracket shapes are still sent back to the worker.
+_D = "[0-9０-９]"
+_S = "[ \t\u3000]*"
+_LOOSE = re.compile(rf"[(（]{_S}(?:({_D}{{1,2}}){_S}[:：]{_S})?({_D}{{1,3}}){_S}[:：]{_S}({_D}{{2}}){_S}[)）]")
+
+
+def canonicalize_citations(markdown: str) -> tuple[str, int]:
+    """The text with loose single-time citations in the one allowed form, and how many changed."""
+    skip = _linked_spans(markdown)
+    changed = 0
+
+    def fix(match: re.Match[str]) -> str:
+        nonlocal changed
+        if CITATION.fullmatch(match.group(0)) or any(a <= match.start() < b for a, b in skip):
+            return match.group(0)
+        hours, minutes, seconds = (int(g) if g else 0 for g in match.groups())
+        if seconds > 59 or (match.group(1) and minutes > 59) or hours * 60 + minutes > 999:
+            return match.group(0)
+        changed += 1
+        return f"({hours * 60 + minutes:02d}:{seconds:02d})"
+
+    return _LOOSE.sub(fix, markdown), changed
+
+
 def parse_timestamp(text: str) -> float | None:
     """Seconds for an `MM:SS` string in ASCII, or None for anything else."""
     match = re.fullmatch(r"([0-9]{1,3}):([0-5][0-9])", text.strip())

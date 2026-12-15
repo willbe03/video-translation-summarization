@@ -370,10 +370,22 @@ def test_a_forbidden_form_is_refused_even_when_coverage_is_fine(transcribed):
     directory = tasks.task_dirs(transcribed, "summarize")[0]
     (directory / "payload.jsonl").write_text(
         "".join(json.dumps(r) + "\n" for r in _rows(4)), encoding="utf-8")
-    notes = "a (00:00) b (00:30) c (01:00) d (01:30) and once （01:30）"
+    notes = "a (00:00) b (00:30) c (01:00) d (01:30) and once (01:30-01:40)"
     _results(transcribed, "summarize", [{"notes": notes}])
-    with pytest.raises(RuntimeError, match="（01:30）"):
+    with pytest.raises(RuntimeError, match=r"\(01:30-01:40\)"):
         pipeline.apply_summarize(transcribed, allow_gaps=True)
+
+
+def test_a_loose_spelling_of_one_time_is_rewritten_not_refused(transcribed):
+    pipeline.plan_summarize(transcribed, language="English")
+    directory = tasks.task_dirs(transcribed, "summarize")[0]
+    (directory / "payload.jsonl").write_text(
+        "".join(json.dumps(r) + "\n" for r in _rows(4)), encoding="utf-8")
+    _results(transcribed, "summarize", [{"notes": "a （00：00） b (00:30) c ( 01:00 ) d (0:01:30)"}])
+    result = pipeline.apply_summarize(transcribed)
+    assert result["citations_normalized"] == 3
+    assert json.loads((directory / "result.json").read_text())["notes"] == \
+        "a (00:00) b (00:30) c (01:00) d (01:30)"
 
 
 def test_apply_synthesize_refuses_a_forbidden_form(transcribed):
@@ -385,6 +397,16 @@ def test_apply_synthesize_refuses_a_forbidden_form(transcribed):
     with pytest.raises(RuntimeError, match=r"\(00:00-00:05\)"):
         pipeline.apply_synthesize(transcribed)
     assert not (transcribed / "out" / "summary.md").exists()
+
+
+def test_apply_synthesize_writes_a_loose_citation_in_the_allowed_form(transcribed):
+    pipeline.plan_summarize(transcribed, language="English")
+    _results(transcribed, "summarize", [{"notes": "They count to twelve (00:00)"}])
+    pipeline.apply_summarize(transcribed)
+    pipeline.plan_synthesize(transcribed, language="English")
+    _results(transcribed, "synthesize", [{"summary": "# Counting\n\nThey count （00：03）"}])
+    output = pipeline.apply_synthesize(transcribed)
+    assert output.read_text().strip().endswith("They count (00:03)")
 
 
 def test_silence_between_rows_is_not_counted_as_uncited_speech():

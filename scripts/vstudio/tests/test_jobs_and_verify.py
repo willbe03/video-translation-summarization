@@ -21,6 +21,26 @@ def test_the_timing_report_shows_each_step_as_a_share(job):
     assert "75.0%" in report and "provider=mai" in report and "total" in report
 
 
+def test_the_total_is_clock_time_with_overlapping_rounds_counted_once(job):
+    jobs.record_timing(job, "dispatch-synthesize", 400.0, started=1000.0)
+    jobs.record_timing(job, "apply-synthesize", 1.0, started=1400.0)
+    jobs.record_timing(job, "dispatch-synthesize", 700.0, started=1000.0)
+    jobs.record_timing(job, "check-summary", 5.0, started=1800.0)
+    entries = json.loads(jobs.timing_path(job).read_text())
+    assert jobs.wall_seconds(entries) == 705.0
+    report = jobs.timing_report(job)
+    assert "705.00  clock time" in report and "1106.00  sum of the rows" in report
+    assert "started=" not in report
+
+
+def test_entries_written_before_start_times_are_placed_from_their_end(job):
+    jobs.timing_path(job).write_text(json.dumps([
+        {"step": "asr", "seconds": 60, "at": "2026-12-15T04:01:00+00:00"},
+        {"step": "acquire", "seconds": 30, "at": "2026-12-15T04:00:30+00:00"},
+    ]))
+    assert jobs.wall_seconds(json.loads(jobs.timing_path(job).read_text())) == 60.0
+
+
 def test_artifacts_root_follows_the_environment(monkeypatch, tmp_path):
     monkeypatch.setenv(jobs.ARTIFACTS_ENV, str(tmp_path / "elsewhere"))
     assert jobs.artifacts_root() == tmp_path / "elsewhere"

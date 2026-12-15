@@ -65,10 +65,11 @@ A model stage is always three moves.
    describes. Give each worker its brief path and nothing else, with the worker
    instructions above it when it has no definition.
 
-   When the plan reports `waves` above one, it also reports `dispatch_at_once`.
-   Send that many, wait for them, send the next group, and only run `apply`
-   after the last one. Everything a worker writes stays in its own directory,
-   so waves cost nothing but wall clock.
+   When the plan reports `waves` above one, it also reports `dispatch_at_once`:
+   keep at most that many running. If your harness file shows how to start the
+   next brief as soon as one finishes, do that; otherwise send a group, wait for
+   it, then send the next. Run `apply` only after the last one. Everything a
+   worker writes stays in its own directory, so waiting costs only wall clock.
 3. `apply-<stage>` reads every result, checks it, and writes the next artifact.
    If it exits non-zero, read the message: it names the task that broke.
 
@@ -306,10 +307,20 @@ brackets, no HH:MM:SS, no full-width `（ ）`, `：` or digits. A ratio, score 
 time of day that is not a citation goes outside brackets, since a bracketed
 clock-like time is refused. Every command reads only that form: the coverage
 checks, the link pass and `check-summary`. Do not add lenient parsing of other
-forms back into any of them: the user chose a strict, prompt-enforced format
-over guessing, so a worker that strays is refused and re-dispatched rather
-than interpreted. Summaries written before this rule (full-width or range
-citations) now fail `check-summary`; that is expected.
+forms into any of them. The one exception is a spelling that names a single
+time beyond doubt, full-width brackets, colon or digits, spaces inside the
+bracket, or h:mm:ss: `apply-summarize` and `check-task` rewrite it to
+`(MM:SS)` in the notes' result file, and `apply-synthesize` writes it that way
+into `out/summary.md`. No time changes. A bracketed time of day in h:mm:ss
+becomes a citation too, so it belongs outside brackets. Anything else still
+goes back to the worker. `check-summary` does not rewrite, so a summary
+written before this rule with any other form fails it; apply again.
+
+When your harness tells you each worker as it finishes, run
+`$VS check-task <brief path> --started <epoch seconds it was launched>` right
+away. It exits 1 and names the problem when the part would be refused, so
+that one brief can go back while the rest are still running, and it logs each
+attempt for the timing table.
 
 `apply-summarize` refuses a part that cites in any other form, quoting the
 offending tokens; `--allow-gaps` does not cover this. It also rejects a part
@@ -377,7 +388,11 @@ The dispatch rows are wall clock, not a sum: workers run together, so a stage
 costs what its slowest worker costs. Each row also carries `first_done` and
 `last_done`, taken from when the result files appeared. The gap between
 `last_done` and `seconds` is time spent launching and noticing rather than
-working, which is why every worker of a stage is launched in one message.
+working, which is why every worker of a stage is launched together. A round
+checked with `check-task` also reports `attempts` and the `retried` tasks.
+A dispatch row runs from its plan, so a repeated apply records a second row
+over the same stretch. The `total` line is clock time with such overlaps
+counted once; report it rather than adding the rows up.
 
 Report the actual summary or attach its final file, the absolute output paths,
 the applicable timing and glossary tables, and anything that failed or needed a

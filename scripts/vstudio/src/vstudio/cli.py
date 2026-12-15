@@ -529,6 +529,39 @@ def cmd_apply_summarize(args: argparse.Namespace) -> int:
     return 0
 
 
+# Stages whose results can be judged one task at a time, as each worker ends.
+_TASK_CHECKS = {"summarize": pipeline.check_summarize_task}
+
+
+def cmd_check_task(args: argparse.Namespace) -> int:
+    """Check one worker's result as soon as it ends, so only that brief goes back."""
+    path = Path(args.task).expanduser().resolve()
+    directory = path.parent if path.is_file() else path
+    if not (directory / tasks.BRIEF).is_file():
+        raise RuntimeError(f"{args.task} is not a task: pass a brief.md path or its directory")
+    stage = directory.parent.name
+    check = _TASK_CHECKS.get(stage)
+    if check is None:
+        raise RuntimeError(f"check-task covers {', '.join(_TASK_CHECKS)} tasks; "
+                           f"{directory} is a {stage} task, so run apply-{stage} after the round")
+    started = args.started
+    try:
+        checked = check(directory)
+    except RuntimeError as exc:  # no result written
+        tasks.record_attempt(directory, ok=False, started=started, problem=str(exc)[:300])
+        raise
+    problems = []
+    if checked["misformatted"]:
+        problems.append(f"citations in a form other than (MM:SS): {', '.join(checked['misformatted'][:5])}")
+    if checked["holes"]:
+        problems.append(f"stretches with no citation: {', '.join(checked['holes'])}")
+    attempt = tasks.record_attempt(directory, ok=not problems, started=started,
+                                   normalized=checked["normalized"], problem="; ".join(problems))
+    emit({"task": str(directory), "stage": stage, "attempt": attempt, "ok": not problems,
+          "citations_normalized": checked["normalized"], "problems": problems})
+    return 0 if not problems else 1
+
+
 def cmd_plan_synthesize(args: argparse.Namespace) -> int:
     manifest = jobs.read_manifest(args.job)
     emit(pipeline.plan_synthesize(
@@ -776,6 +809,12 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--allow-gaps", action="store_true",
                    help="report uncited stretches instead of refusing them; only after a "
                         "re-dispatch left the same ad or off-topic stretch uncited")
+
+    p = sub.add_parser("check-task", help="check one worker's result as soon as it ends")
+    p.add_argument("task", help="the task's brief.md or its directory")
+    p.add_argument("--started", type=float,
+                   help="epoch seconds when this attempt was launched, for timing")
+    p.set_defaults(handler=cmd_check_task)
 
     p = job_command("plan-synthesize", cmd_plan_synthesize, "write the assembly task")
     p.add_argument("--language")

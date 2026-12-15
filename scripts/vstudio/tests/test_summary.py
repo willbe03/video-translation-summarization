@@ -2,6 +2,7 @@ import pytest
 
 from vstudio.summary import check_summary
 from vstudio.timestamps import (
+    canonicalize_citations,
     forbidden_citations,
     iter_timestamps,
     linkify_summary,
@@ -77,3 +78,26 @@ def test_speech_ending_before_the_video_is_a_warning_not_a_failure():
 def test_a_citation_past_the_end_still_fails():
     report = check_summary({"duration": 600.0}, [{"start": 0.0, "end": 590.0}], "Summary (20:00)")
     assert not report["ok"] and "past the end" in report["failures"][0]
+
+
+@pytest.mark.parametrize("loose, fixed", [
+    ("（00:15）", "(00:15)"), ("(12:34）", "(12:34)"), ("(12：34)", "(12:34)"),
+    ("(０１:38)", "(01:38)"), ("(1:02:03)", "(62:03)"), ("(01:38 )", "(01:38)"),
+    ("（１：０２：０３）", "(62:03)"),
+])
+def test_a_loose_spelling_of_one_time_becomes_the_allowed_form(loose, fixed):
+    assert canonicalize_citations(f"见 {loose} 处") == (f"见 {fixed} 处", 1)
+    assert forbidden_citations(fixed) == []
+
+
+@pytest.mark.parametrize("kept", ["(05:00-06:00)", "(00:30, 01:10)", "(约01:05)", "[03:00]",
+                                  "(01:60)", "(1:75:00)", "【05:00】", "(01:38)", "(16:9)",
+                                  "(17:30:00)", "(٠١:٣٠)", "(12:\n34)"])
+def test_anything_in_doubt_or_already_allowed_is_left_as_written(kept):
+    assert canonicalize_citations(f"见 {kept} 处") == (f"见 {kept} 处", 0)
+
+
+def test_a_linked_citation_is_not_touched():
+    text = "[(01:38)](https://www.youtube.com/watch?v=x&t=98s) 和 （02:00）"
+    assert canonicalize_citations(text) == (
+        "[(01:38)](https://www.youtube.com/watch?v=x&t=98s) 和 (02:00)", 1)

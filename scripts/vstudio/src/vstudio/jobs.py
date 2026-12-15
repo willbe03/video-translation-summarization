@@ -158,6 +158,7 @@ def timing_path(job: Path) -> Path:
 def record_timing(job: Path, step: str, seconds: float, **detail: Any) -> None:
     path = timing_path(job)
     entries = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else []
+    detail.setdefault("started", round(time.time() - seconds, 3))
     entries.append(
         {
             "step": step,
@@ -182,7 +183,29 @@ def timed(job: Path, step: str, **detail: Any) -> Iterator[dict[str, Any]]:
     record_timing(job, step, time.monotonic() - started, **detail, **extra)
 
 
+def _span(entry: dict[str, Any]) -> tuple[float, float]:
+    seconds = float(entry["seconds"])
+    started = entry.get("started")
+    if started is None:  # recorded before start times were kept
+        started = datetime.fromisoformat(entry["at"]).timestamp() - seconds
+    return float(started), float(started) + seconds
+
+
+def wall_seconds(entries: list[dict[str, Any]]) -> float:
+    """Clock time the recorded steps cover, counting time two steps share only
+    once. Idle time between steps that no row covers is not in it."""
+    covered, reach = 0.0, float("-inf")
+    for start, end in sorted(_span(e) for e in entries):
+        if end > reach:
+            covered += end - max(start, reach)
+            reach = end
+    return covered
+
+
 def timing_report(job: Path) -> str:
+    """Each step, then the clock time the steps cover. A worker round is timed
+    from its plan, so it contains the rounds and applies after it; the rows
+    overlap and do not add up to the total."""
     path = timing_path(job)
     if not path.is_file():
         return "no timing recorded yet"
@@ -194,8 +217,10 @@ def timing_report(job: Path) -> str:
         seconds = float(entry["seconds"])
         share = f"{seconds / total * 100:5.1f}%" if total else "    - "
         detail = ", ".join(
-            f"{k}={v}" for k, v in entry.items() if k not in {"step", "seconds", "at"}
+            f"{k}={v}" for k, v in entry.items() if k not in {"step", "seconds", "at", "started"}
         )
         lines.append(f"{str(entry['step']).ljust(width)}  {seconds:9.2f}  {share}  {detail}")
-    lines.append(f"{'total'.ljust(width)}  {total:9.2f}")
+    lines.append(f"{'total'.ljust(width)}  {wall_seconds(entries):9.2f}  clock time covered, overlaps counted once")
+    if abs(total - wall_seconds(entries)) > 0.5:
+        lines.append(f"{'rows'.ljust(width)}  {total:9.2f}  sum of the rows above")
     return "\n".join(lines)

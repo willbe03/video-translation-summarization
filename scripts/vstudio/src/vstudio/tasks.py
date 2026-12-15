@@ -13,6 +13,7 @@ validates them, and fails loudly with the task that broke.
 from __future__ import annotations
 
 import json
+import os
 import re
 import time
 
@@ -209,6 +210,23 @@ def read_text_result(directory: Path) -> str:
     return text
 
 
+def rewrite_text_result(directory: Path, text: str) -> None:
+    """Put a corrected answer back where the worker wrote it, keeping its time,
+    so a retry that writes the same file is still the one read."""
+    path = directory / RESULT_MARKDOWN
+    if path.is_file():
+        stamp = path.stat()
+        path.write_text(text, encoding="utf-8")
+    else:
+        path = directory / RESULT_JSON
+        value = read_result(directory)
+        key = next(k for k in ("notes", "summary", "text")
+                   if isinstance(value, dict) and str(value.get(k) or "").strip())
+        stamp = path.stat()
+        path.write_text(json.dumps({**value, key: text}, ensure_ascii=False), encoding="utf-8")
+    os.utime(path, (stamp.st_atime, stamp.st_mtime))
+
+
 def read_result(directory: Path) -> Any:
     """Parse one worker's answer, tolerating a code fence or surrounding prose."""
     path = directory / RESULT_JSON
@@ -238,6 +256,28 @@ def read_result(directory: Path) -> Any:
     )
 
 
+ATTEMPTS = "attempts.jsonl"
+
+
+def record_attempt(directory: Path, *, ok: bool, started: float | None = None,
+                   **detail: Any) -> int:
+    """Log one checked worker result for this task and return its attempt number."""
+    log = directory.parent / ATTEMPTS
+    earlier = sum(1 for line in log.read_text(encoding="utf-8").splitlines()
+                  if line.strip() and json.loads(line).get("task") == directory.name) if log.is_file() else 0
+    result = next((p for p in (directory / RESULT_MARKDOWN, directory / RESULT_JSON,
+                               directory / RESULT_TEXT) if p.is_file()), None)
+    row = {"task": directory.name, "attempt": earlier + 1, "ok": ok, "checked": round(time.time(), 3),
+           "finished": round(result.stat().st_mtime, 3) if result else None, **detail}
+    if started is not None:
+        row["started"] = round(started, 3)
+        if result:
+            row["seconds"] = round(result.stat().st_mtime - started, 3)
+    with log.open("a", encoding="utf-8") as out:
+        out.write(json.dumps(row, ensure_ascii=False) + "\n")
+    return earlier + 1
+
+
 def dispatch_timing(job: Path, stage: str) -> dict[str, Any] | None:
     """When this stage's workers started and finished, or None if never planned.
 
@@ -260,10 +300,21 @@ def dispatch_timing(job: Path, stage: str) -> dict[str, Any] | None:
         for path in (directory / RESULT_JSON, directory / RESULT_MARKDOWN, directory / RESULT_TEXT)
         if path.is_file() and path.stat().st_mtime >= started
     ]
-    timing: dict[str, Any] = {"seconds": round(time.time() - started, 3), "tasks": len(finished)}
+    timing: dict[str, Any] = {"seconds": round(time.time() - started, 3), "tasks": len(finished),
+                              "started": round(started, 3)}
     if finished:
         timing["first_done"] = round(min(finished) - started, 3)
         timing["last_done"] = round(max(finished) - started, 3)
+    log = stage_root(job, stage) / ATTEMPTS
+    if log.is_file():
+        rows = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines() if line.strip()]
+        timing["attempts"] = len(rows)
+        answers: dict[str, set[Any]] = {}
+        for row in rows:
+            answers.setdefault(row["task"], set()).add(row.get("finished"))
+        # Checking the same file twice is not a retry; a new answer is.
+        if retried := sorted(task for task, seen in answers.items() if len(seen) > 1):
+            timing["retried"] = ",".join(retried)
     return timing
 
 
