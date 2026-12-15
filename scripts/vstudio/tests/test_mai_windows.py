@@ -154,13 +154,13 @@ def test_the_request_count_includes_retried_attempts(monkeypatch, tmp_path):
 
 def test_the_mai_model_comes_from_the_setting_and_separates_the_cache(monkeypatch, tmp_path):
     monkeypatch.delenv(mai.MODEL_ENV, raising=False)
-    assert mai.model_name() == "MAI-Transcribe-2"
-    assert mai._definition(phrases=[], locale=None)["enhancedMode"]["model"] == "MAI-Transcribe-2"
-    two = mai.MaiBackend().cache_tag
-    monkeypatch.setenv(mai.MODEL_ENV, "MAI-Transcribe-2.5")
+    assert mai.model_name() == "MAI-Transcribe-2.5"
     assert mai._definition(phrases=[], locale=None)["enhancedMode"]["model"] == "MAI-Transcribe-2.5"
-    assert mai.MaiBackend().cache_tag != two
-    assert mai.MaiBackend().report()["model"] == "MAI-Transcribe-2.5"
+    default = mai.MaiBackend().cache_tag
+    monkeypatch.setenv(mai.MODEL_ENV, "MAI-Transcribe-2")
+    assert mai._definition(phrases=[], locale=None)["enhancedMode"]["model"] == "MAI-Transcribe-2"
+    assert mai.MaiBackend().cache_tag != default
+    assert mai.MaiBackend().report()["model"] == "MAI-Transcribe-2"
     monkeypatch.setenv(mai.MODEL_ENV, "whisper-1")
     with pytest.raises(RuntimeError, match="MAI-Transcribe"):
         mai.model_name()

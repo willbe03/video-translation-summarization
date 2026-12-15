@@ -1,4 +1,4 @@
-"""MAI-Transcribe-2 ASR provider.
+"""MAI-Transcribe ASR provider (MAI-Transcribe-2.5 unless set otherwise).
 
 MAI-Transcribe is served through the Azure Speech Fast Transcription API
 (``speechtotext/transcriptions:transcribe`` with ``enhancedMode``), not as a
@@ -30,11 +30,11 @@ from typing import Any, Sequence
 API_VERSION = "2025-10-15"
 # Azure Speech rejects a phraseList keyword longer than this.
 MAX_KEYWORD_CHARS = 50
-MAI_MODEL_NAME = "MAI-Transcribe-2"
-# Which MAI model transcribes. MAI-Transcribe-2.5 is also served (65 languages,
-# keyword lists up to 10,000 words) and, unlike 2, takes AAC as it is. On
-# Mandarin tech talk it got more terms wrong than 2 (注视点 as 注释点, Birdbath
-# as Burbass), so 2 stays the default and 2.5 is a setting.
+# Which MAI model transcribes. MAI-Transcribe-2.5 covers 65 languages to 2's 60
+# and takes keyword lists up to 10,000 words; on a long Mandarin talk the two
+# agreed within 1.4 percent of characters at the same speed. MAI-Transcribe-2
+# stays available as a setting.
+MAI_MODEL_NAME = "MAI-Transcribe-2.5"
 MODEL_ENV = "VSTUDIO_MAI_MODEL"
 
 

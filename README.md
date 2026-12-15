@@ -44,9 +44,9 @@ invoke it by asking for a video to be subtitled or summarized.
 
 ## Transcription backends
 
-`mai` sends audio to MAI-Transcribe-2 on Azure Speech. It needs a key, it is
+`mai` sends audio to MAI-Transcribe-2.5 on Azure Speech. It needs a key, it is
 fast, and the audio leaves the machine. Only the chosen audio track goes up, as
-ten-minute windows of 48 kbps mono Opus sent six at a time. MAI-Transcribe-2.5
+ten-minute windows of 48 kbps mono Opus sent six at a time. MAI-Transcribe-2
 is available as a setting.
 
 `qwen-local` runs Qwen3-ASR and a forced aligner on your own machine. Nothing

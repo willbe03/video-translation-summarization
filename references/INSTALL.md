@@ -78,12 +78,12 @@ a full video even for an audio-only request. It does not retry CDN errors.
 
 Two backends ship. Ask the user which they want, and say what each costs:
 
-- `mai` sends the audio to the MAI-Transcribe-2 endpoint on Azure Speech. It
+- `mai` sends the audio to the MAI-Transcribe endpoint on Azure Speech. It
   needs a key, it is fast, and the audio leaves the machine. Only the chosen
   audio track is sent, as 48 kbps mono Opus windows, about 21 MB per hour.
-  It uses MAI-Transcribe-2. `vstudio configure --mai-model MAI-Transcribe-2.5`
-  switches to the newer model, which covers 65 languages instead of 60 and has
-  its own quota; on Mandarin it got more technical terms wrong than 2.
+  It uses MAI-Transcribe-2.5, which covers 65 languages and has its own quota
+  of 600 requests a minute and 100 audio hours a day besides the resource's.
+  `vstudio configure --mai-model MAI-Transcribe-2` switches to the older model.
 - `qwen-local` runs Qwen3-ASR and Qwen3-ForcedAligner on this machine. Nothing
   leaves it, and it costs about 5.5 GB of model weights, several gigabytes of
   PyTorch, and considerably more time per video.

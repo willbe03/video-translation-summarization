@@ -741,7 +741,7 @@ def build_parser() -> argparse.ArgumentParser:
                    help="what a worker tier means, for example deep=opus/high. Repeatable. "
                         f"Tiers: {', '.join(sorted(agents.TIER_DEFAULTS))}")
     p.add_argument("--mai-model", choices=["MAI-Transcribe-2", "MAI-Transcribe-2.5"],
-                   help="which MAI model transcribes; MAI-Transcribe-2 unless set")
+                   help="which MAI model transcribes; MAI-Transcribe-2.5 unless set")
     p.add_argument("--worker-command", metavar="TEMPLATE",
                    help="how this harness starts one worker, for run-workers; see your harness "
                         "file. Placeholders: {brief} {task} {model} {effort} {worker_prompt}")
