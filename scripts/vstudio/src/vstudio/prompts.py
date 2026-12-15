@@ -313,8 +313,14 @@ start and end are seconds from the beginning of the video
 
 Cover what is said in this stretch in {language} Keep the speaker's claims and
 numbers as stated and do not add anything that is not in the transcript
+Say whose each point is and on what footing Something the speaker tested or
+measured the speaker's opinion or guess a question or comment the speaker
+reads out with the name when one is read or something relayed from someone else The transcript has no speaker labels so judge from wording such
+as a question read out a name or he said and write that it is unclear rather
+than guess
 Cite a timestamp in (MM:SS) form after each point using the start time of the
-row the point came from Every paragraph needs at least one citation
+row where the point begins Rows are sentences so cite the row that says it
+Every paragraph needs at least one citation
 {CITATION_FORMAT}
 Work through every row in order and do not skip a stretch More than two minutes
 of rows with no citation is rejected and the task is sent back For an ad a song
@@ -404,7 +410,10 @@ Each payload row is notes on one part in order: part start end notes
 
 Write the final summary of "{title}" in {language}
 Keep every (MM:SS) citation attached to the point it supports and do not invent
-new ones
+new ones Keep whose each point is as the notes say whether the speaker tested it
+thinks it reads it out from a viewer or relays it
+Write about the video only The reader never sees the notes so never mention
+them the parts or how the summary was put together
 {CITATION_FORMAT}
 Merge repetition across parts and keep the chronology of the video
 Open with a short paragraph saying what the video is then cover the substance

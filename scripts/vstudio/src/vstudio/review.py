@@ -6,8 +6,8 @@ again. Here the summary is kept as numbered sections, the lead before the first
 `## ` heading being section 0. Review is planned in stretches of the video that
 run at the same time, each with only the transcript its sections cite, and a
 reviewer answers with find-and-replace edits that apply here exactly or not at
-all. A round that applies edits is followed by a fresh round, so the final
-summary is always one an independent reviewer passed without changes.
+all. One round is the whole stage, a choice of speed over further rounds;
+another can be planned on request, against the text as it then stands.
 """
 
 from __future__ import annotations
@@ -323,6 +323,5 @@ def apply_review(job: Path) -> dict[str, Any]:
                               "citations_within_tolerance": nudges, "summary": str(output)}
     if rejected:
         result["edits_rejected"] = rejected
-    result["next"] = ("done: this round passed the summary unchanged" if verdict == "pass"
-                      else "plan-review again: a changed summary needs a fresh round")
+    result["next"] = "done: one review round is the whole stage"
     return result

@@ -52,7 +52,7 @@ Summary:
 - [ ] plan-summarize -> dispatch -> apply-summarize
 - [ ] plan-synthesize -> dispatch -> apply-synthesize
 - [ ] check-summary  act on a coverage warning rather than reporting it
-- [ ] plan-review -> dispatch -> apply-review, until a round passes unchanged
+- [ ] plan-review -> dispatch -> apply-review, one round
 - [ ] timing         report paths and the table
 ```
 
@@ -300,6 +300,13 @@ Pass `--language` to `plan-summarize` when the summary should be in a language
 other than the one spoken. `plan-synthesize` then writes in the same language
 unless it is given its own `--language`.
 
+Without subtitle cues, the transcript a note taker reads is cut into
+sentences from the word timings, each with its own start time, so citations
+land on the sentence that makes the point. `apply-synthesize` reports
+`citations_not_in_notes`, any citation in the summary that no note made. The
+review round checks every citation against the transcript, so report these
+and let the review settle them rather than re-dispatching the assembly.
+
 The video is split into stretches of about six minutes and one worker takes
 notes on each, in parallel. The whole summary branch allows one citation form
 only, in the notes and in the summary: a single time in half-width parentheses
@@ -383,15 +390,14 @@ its links again, and keeps every round's results in `summary/reviews/`. An
 edit that only moves a citation later by up to 20 seconds is left out and
 counted under `citations_within_tolerance`, since the citation already
 pointed just before its point. A round applies once, and only to the text it
-was planned on. A new `apply-synthesize` starts the review over at round 1
-and keeps the earlier rounds beside it.
+was planned on.
 
-When a round applied or rejected anything, its `verdict` is `fix`: plan the
-next round and run it. The summary is finished when a round passes it
-unchanged, which makes the final text one that fresh reviewers checked as it
-stands. If the third round still has edits, stop and report what they were.
-Never edit the summary yourself; a change made any other way still needs a
-round that passes it.
+Run one round: the user chose speed over further rounds, and a second round
+mostly finds smaller things. Report the round's `verdict`, how many edits it
+applied, and every edit under `edits_rejected`, which stays in the summary as
+written. Never edit the summary yourself. Run another round only when the user
+asks, or after `apply-synthesize` replaced the draft, which starts the review
+over at round 1 and keeps the earlier rounds beside it.
 
 If the user wants both branches, run the subtitle steps first. The summary
 stage uses the cues when they exist, which gives it better sentence boundaries

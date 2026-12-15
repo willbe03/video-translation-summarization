@@ -62,10 +62,10 @@ Require valid worker results, successful `apply-*` commands, and final coverage
 and link checks before reporting completion. A worker process can exit zero
 while writing an error result. Keep synthesis in a worker during recovery;
 neither a small payload nor a failing reader permits the orchestrator to write
-an unchecked replacement. A summary is finished only when a review round in
-`references/pipeline.md` passes it unchanged: fresh reviewers on the deep tier's
-model check grounding, attribution and citations against the transcript (on
-Hermes, on the route `harness-hermes.md` names).
+an unchecked replacement. A summary is finished after one review round in
+`references/pipeline.md`: reviewers on the deep tier's model check grounding,
+attribution and citations against the transcript, and their edits are applied
+(on Hermes, on the route `harness-hermes.md` names).
 
 ## Before the first job
 

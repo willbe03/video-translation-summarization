@@ -586,10 +586,12 @@ def cmd_apply_synthesize(args: argparse.Namespace) -> int:
         output = pipeline.apply_synthesize(args.job)
     if dispatch is not None:
         jobs.record_timing(args.job, "dispatch-synthesize", dispatch.pop("seconds"), **dispatch)
+    stray = pipeline.citations_not_in_notes(args.job, output.read_text(encoding="utf-8"))
     linked, problems = _link_summary(args.job, output)
     jobs.update_manifest(args.job, stage="summarized", summary=str(output))
     emit({"summary": str(output), "sections": len(review.load_sections(args.job)),
-          "timestamps_linked": linked, "citation_problems": problems})
+          "timestamps_linked": linked, "citation_problems": problems,
+          "citations_not_in_notes": stray})
     return 0
 
 

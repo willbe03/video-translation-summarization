@@ -17,7 +17,7 @@ from typing import Any, Mapping, Sequence
 
 from vstudio import glossary, prompts, tasks
 from vstudio.media import media_resolution
-from vstudio.review import retire_reviews, split_sections, write_sections
+from vstudio.review import retire_reviews, sentence_rows, split_sections, write_sections
 from vstudio.timestamps import FORBIDDEN_HINT, canonicalize_citations, forbidden_citations, iter_timestamps
 from vstudio.cues import (
     HANGING_SECONDS,
@@ -108,9 +108,10 @@ def _wave_plan(count: int, concurrency: int | None) -> dict[str, Any]:
 # Neighbours shown around a proofreading batch so a fix at a seam can see what
 # it has to agree with.
 PROOFREAD_CONTEXT_CUES = 4
-# Six minutes is about a dozen thirty-second rows. At fifteen minutes a part
-# held thirty rows and the note taker on the cheap route dropped a third of
-# them, leaving a six minute hole the synthesis could not see.
+# Six minutes keeps a part small enough for the cheap route to read whole. At
+# fifteen minutes a note taker there dropped a third of its rows, leaving a six
+# minute hole the synthesis could not see. Parts now hold sentence rows, about
+# sixty of them, and the uncited-stretch check still catches a skipped run.
 SUMMARY_SECONDS_PER_TASK = 360
 # A run of uncited transcript rows longer than this inside one part means the
 # note taker skipped a stretch rather than condensing it.
@@ -721,14 +722,13 @@ def plan_summarize(
                       **_wave_plan(len(parts), _concurrency(concurrency)))
 
 
-# Without cues, the transcript is cut into fixed stretches so a summary worker
-# still has something to cite. Thirty seconds is short enough that a citation
-# points at a recognisable moment and long enough to hold a whole thought.
-FALLBACK_SEGMENT_SECONDS = 30.0
-
-
 def _transcript_segments(job: Path, asr: Mapping[str, Any]) -> list[dict[str, Any]]:
-    """Transcript lines to summarize, from cues when they exist and words otherwise."""
+    """Transcript lines to summarize, from cues when they exist and words otherwise.
+
+    Without cues the words are cut into sentences, so a citation lands within a
+    few seconds of its point rather than at the start of a long stretch, and a
+    worker never has to guess which stretch a point began in.
+    """
     cues_path = job / "cues" / "cues.json"
     if cues_path.is_file():
         cues = json.loads(cues_path.read_text(encoding="utf-8"))
@@ -736,27 +736,18 @@ def _transcript_segments(job: Path, asr: Mapping[str, Any]) -> list[dict[str, An
             {"start": round(float(c["start"]), 2), "end": round(float(c["end"]), 2), "text": c["source"]}
             for c in cues
         ]
-    # Not from the ASR windows: a provider that takes the whole file reports one
-    # window spanning the video, which would make the entire transcript a single
-    # row and leave nothing for the summary stage to split or cite.
-    segments: list[dict[str, Any]] = []
-    bucket: list[str] = []
-    anchor = end = 0.0
-    for word in asr["words"]:
-        start = float(word["start"])
-        if bucket and start - anchor >= FALLBACK_SEGMENT_SECONDS:
-            segments.append({"start": round(anchor, 2), "end": round(end, 2),
-                             "text": " ".join(bucket)})
-            bucket, anchor = [], start
-        if not bucket:
-            anchor = start
-        bucket.append(str(word["text"]))
-        end = float(word["end"])
-    if bucket:
-        segments.append({"start": round(anchor, 2), "end": round(end, 2), "text": " ".join(bucket)})
+    segments = sentence_rows(asr["words"])
     if not segments:
         raise RuntimeError("the ASR artifact holds no transcript segments to summarize")
     return segments
+
+
+def citations_not_in_notes(job: Path, text: str, tolerance: float = 20.0) -> list[str]:
+    """Citations in the summary that no note made, which the assembly should not add."""
+    notes = _read(job, "summary", "notes.json")
+    made = [s for note in notes for _, s in iter_timestamps(str(note["notes"]), include_linked=True)]
+    return [_clock(s) for _, s in iter_timestamps(text, include_linked=True)
+            if not any(abs(s - m) <= tolerance for m in made)]
 
 
 def cited_spans(text: str) -> list[tuple[float, float]]:

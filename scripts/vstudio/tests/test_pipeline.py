@@ -740,3 +740,26 @@ def test_a_malformed_concurrency_falls_back_rather_than_failing_a_job(transcribe
     monkeypatch.setenv(pipeline.CONCURRENCY_ENV, "lots")
     plan = pipeline.plan_segment(transcribed, language="English")
     assert plan["words_per_task"] == pipeline.SEGMENT_BATCH.preferred
+
+
+def test_without_cues_the_notes_read_sentences_with_their_own_start(transcribed):
+    payload = json.loads((transcribed / "asr" / "words.json").read_text())
+    payload["words"] = [{"index": i, "text": t, "start": s, "end": s + 0.2} for i, (s, t) in
+                        enumerate([(0.0, "今"), (0.2, "天"), (0.4, "聊。"), (5.0, "第"), (5.2, "二"),
+                                   (5.4, "句。"), (31.0, "later")])]
+    segments = pipeline._transcript_segments(transcribed, payload)
+    assert [(s["start"], s["text"]) for s in segments] == [(0.0, "今天聊。"), (5.0, "第二句。"), (31.0, "later")]
+
+
+def test_a_summary_citation_no_note_made_is_reported(transcribed):
+    (transcribed / "summary").mkdir(exist_ok=True)
+    (transcribed / "summary" / "notes.json").write_text(json.dumps(
+        [{"part": 0, "start": 0, "end": 60, "notes": "a (00:10) b (01:00)"}]))
+    assert pipeline.citations_not_in_notes(transcribed, "x (00:20) y (01:15) z (03:00)") == ["03:00"]
+
+
+def test_notes_and_assembly_keep_whose_point_it_is():
+    from vstudio import prompts
+    assert "reads out" in prompts.summarize(language="Chinese")
+    assert "relays it" in prompts.synthesize(title="t", language="Chinese")
+    assert "never mention" in prompts.synthesize(title="t", language="Chinese")

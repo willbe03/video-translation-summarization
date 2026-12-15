@@ -75,11 +75,9 @@ and their ordering (e.g. "14 rows, one notes paragraph per row, part 0 then
 part 1, in source order"). Then re-dispatch one worker for the regenerated
 brief. Verification: run the stage's apply command and check-summary; these
 validate accepted output and timestamp coverage, not factual accuracy or the
-worker's complete compliance. After a review-driven correction, run the reviewer
-again against the exact final artifact and save a new verdict. Retain the earlier
-failed review as provenance; a corrected draft is not evidence of a passing
-independent review. Count prose words after removing Markdown citation tokens,
-and label raw whitespace-token counts separately.
+worker's complete compliance. Then run the one review round `pipeline.md`
+describes on the assembled summary. Count prose words after removing Markdown
+citation tokens, and label raw whitespace-token counts separately.
 
 ## Which route each worker takes
 
