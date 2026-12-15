@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 import urllib.error
@@ -30,6 +31,19 @@ API_VERSION = "2025-10-15"
 # Azure Speech rejects a phraseList keyword longer than this.
 MAX_KEYWORD_CHARS = 50
 MAI_MODEL_NAME = "MAI-Transcribe-2"
+# Which MAI model transcribes. MAI-Transcribe-2.5 is also served (65 languages,
+# keyword lists up to 10,000 words) and, unlike 2, takes AAC as it is. On
+# Mandarin tech talk it got more terms wrong than 2 (注视点 as 注释点, Birdbath
+# as Burbass), so 2 stays the default and 2.5 is a setting.
+MODEL_ENV = "VSTUDIO_MAI_MODEL"
+
+
+def model_name() -> str:
+    name = os.environ.get(MODEL_ENV, "").strip() or MAI_MODEL_NAME
+    if not re.fullmatch(r"MAI-Transcribe-\d+(?:\.\d+)?", name):
+        raise RuntimeError(f"{MODEL_ENV}={name!r} is not a MAI-Transcribe model, such as "
+                           f"MAI-Transcribe-2 or MAI-Transcribe-2.5")
+    return name
 # Measured on Mandarin speech against PCM: identical text at 48 kbps mono Opus,
 # a fifth of the bytes, which is what a slow uplink notices.
 OPUS_BITRATE = 48_000
@@ -78,7 +92,7 @@ def _definition(*, phrases: Sequence[str], locale: str | None) -> dict[str, Any]
     payload: dict[str, Any] = {
         "enhancedMode": {
             "enabled": True,
-            "model": MAI_MODEL_NAME,
+            "model": model_name(),
             "modelOptions": {
                 "timestamps": "word",
                 "transcribeStyle": "clean",
@@ -347,16 +361,19 @@ class MaiBackend:
         window_overlap=1.0,
     )
 
-    # Cached window results are reused only for the same model and options.
-    cache_tag = f"{MAI_MODEL_NAME}/{API_VERSION}/words/clean"
+    @property
+    def cache_tag(self) -> str:
+        """Cached window results are reused only for the same model and options."""
+        return f"{model_name()}/{API_VERSION}/words/clean"
 
     def preflight(self) -> None:
         mai_api_key()
+        model_name()
 
     def report(self, *, live: bool = False) -> dict[str, Any]:
         """Extra detail for doctor. `live` spends one short request proving the
         endpoint answers, which is the only way to catch a stale key."""
-        detail: dict[str, Any] = {"region": mai_region()}
+        detail: dict[str, Any] = {"region": mai_region(), "model": model_name()}
         if not live:
             return detail
         import tempfile

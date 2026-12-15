@@ -150,3 +150,39 @@ def test_the_request_count_includes_retried_attempts(monkeypatch, tmp_path):
     monkeypatch.setattr(mai.urllib.request, "urlopen", urlopen)
     _, words, extra = mai.MaiBackend().transcribe(Window(0, audio, 0, 1), context="", language=None)
     assert extra["attempts"] == 2 and words == []
+
+
+def test_the_mai_model_comes_from_the_setting_and_separates_the_cache(monkeypatch, tmp_path):
+    monkeypatch.delenv(mai.MODEL_ENV, raising=False)
+    assert mai.model_name() == "MAI-Transcribe-2"
+    assert mai._definition(phrases=[], locale=None)["enhancedMode"]["model"] == "MAI-Transcribe-2"
+    two = mai.MaiBackend().cache_tag
+    monkeypatch.setenv(mai.MODEL_ENV, "MAI-Transcribe-2.5")
+    assert mai._definition(phrases=[], locale=None)["enhancedMode"]["model"] == "MAI-Transcribe-2.5"
+    assert mai.MaiBackend().cache_tag != two
+    assert mai.MaiBackend().report()["model"] == "MAI-Transcribe-2.5"
+    monkeypatch.setenv(mai.MODEL_ENV, "whisper-1")
+    with pytest.raises(RuntimeError, match="MAI-Transcribe"):
+        mai.model_name()
+
+
+def test_configure_and_asr_choose_the_mai_model(clip, sent, monkeypatch, tmp_path, capsys):
+    from vstudio import jobs
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    # Set first so monkeypatch restores the absence: configure and asr both write it.
+    monkeypatch.setenv(mai.MODEL_ENV, "unset")
+    monkeypatch.delenv(mai.MODEL_ENV)
+    assert cli.main(["configure", "--mai-model", "MAI-Transcribe-2.5"]) == 0
+    capsys.readouterr()
+    assert jobs.load_config()[mai.MODEL_ENV] == "MAI-Transcribe-2.5"
+    assert cli.main(["new", str(clip), "--job-root", str(tmp_path / "jobs")]) == 0
+    job = json.loads(capsys.readouterr().out)["job"]
+    assert cli.main(["asr", job, "--provider", "mai"]) == 0
+    assert json.loads(capsys.readouterr().out)["model"] == "MAI-Transcribe-2.5"
+    assert cli.main(["asr", job, "--provider", "mai", "--mai-model", "MAI-Transcribe-2"]) == 0
+    assert json.loads(capsys.readouterr().out)["model"] == "MAI-Transcribe-2"
+    assert jobs.read_manifest(Path(job))["asr_model"] == "MAI-Transcribe-2"
+
+
+def test_the_cli_names_the_same_model_setting_as_the_backend():
+    assert cli.MAI_MODEL_ENV == mai.MODEL_ENV

@@ -488,6 +488,8 @@ the task count.
   speech it needs. Set once at install, so you rarely pass it.
 - `--audio-track N` on `asr` transcribes a different track than the one chosen
   at acquire time.
+- `--mai-model` on `asr` picks MAI-Transcribe-2 or MAI-Transcribe-2.5 for one
+  run; saved windows are kept apart by model.
 - `--split-seconds` on `asr` changes the MAI window length from 600 seconds
   (at least 30). `--whole-file` sends MAI one request instead; it is slower
   and refused at two hours.

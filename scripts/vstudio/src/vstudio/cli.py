@@ -25,6 +25,8 @@ from vstudio.summary import check_summary
 from vstudio.timestamps import iter_timestamps, linkify_summary
 from vstudio.verify import verify_translation
 
+MAI_MODEL_ENV = "VSTUDIO_MAI_MODEL"  # vstudio.asr.mai.MODEL_ENV, without importing the backend
+
 
 def apply_stage(job: Path, stage: str, work) -> dict[str, Any]:
     """Run an apply step, recording the worker round and the checking separately."""
@@ -61,6 +63,8 @@ def cmd_configure(args: argparse.Namespace) -> int:
         values[pipeline.CONCURRENCY_ENV] = str(args.concurrency)
     if args.bilibili_en_fallback:
         values[jobs.BILIBILI_EN_FALLBACK_ENV] = "1" if args.bilibili_en_fallback == "on" else "0"
+    if args.mai_model:
+        values[MAI_MODEL_ENV] = args.mai_model
     if args.worker_command:
         pool.command(args.worker_command, Path("brief.md"), model="m", effort="e")
         values[pool.COMMAND_ENV] = args.worker_command
@@ -211,6 +215,8 @@ def cmd_new(args: argparse.Namespace) -> int:
 
 
 def cmd_asr(args: argparse.Namespace) -> int:
+    if args.mai_model:
+        os.environ[MAI_MODEL_ENV] = args.mai_model
     job = args.job
     manifest = jobs.read_manifest(job)
     provider = args.provider or os.environ.get("VSTUDIO_ASR_PROVIDER") or "mai"
@@ -232,6 +238,11 @@ def cmd_asr(args: argparse.Namespace) -> int:
         )
         extra["words"] = payload["word_count"]
         extra.update(uploaded_bytes=payload["uploaded_bytes"], cache_hits=payload["cache_hits"])
+    model = None
+    if provider == "mai":
+        from vstudio.asr.mai import model_name
+
+        model = model_name()
     jobs.update_manifest(
         job,
         stage="transcribed",
@@ -239,8 +250,10 @@ def cmd_asr(args: argparse.Namespace) -> int:
         audio_track=track,
         source_language=payload["language"] or manifest.get("source_language") or "",
         word_count=payload["word_count"],
+        asr_model=model or provider,
     )
-    emit({"job": str(job), "provider": provider, "words": payload["word_count"],
+    emit({"job": str(job), "provider": provider, **({"model": model} if model else {}),
+          "words": payload["word_count"],
           "language": payload["language"], "audio_track": track,
           "windows": len(payload["windows"]), "cache_hits": payload["cache_hits"],
           "uploaded_format": payload["uploaded_format"], "uploaded_bytes": payload["uploaded_bytes"],
@@ -727,6 +740,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--tier", action="append", metavar="NAME=MODEL/EFFORT",
                    help="what a worker tier means, for example deep=opus/high. Repeatable. "
                         f"Tiers: {', '.join(sorted(agents.TIER_DEFAULTS))}")
+    p.add_argument("--mai-model", choices=["MAI-Transcribe-2", "MAI-Transcribe-2.5"],
+                   help="which MAI model transcribes; MAI-Transcribe-2 unless set")
     p.add_argument("--worker-command", metavar="TEMPLATE",
                    help="how this harness starts one worker, for run-workers; see your harness "
                         "file. Placeholders: {brief} {task} {model} {effort} {worker_prompt}")
@@ -780,6 +795,8 @@ def build_parser() -> argparse.ArgumentParser:
                       help="send MAI one request, which is slower and must stay under two hours")
     p.add_argument("--refresh", action="store_true",
                    help="ignore MAI results saved by an earlier run of this job")
+    p.add_argument("--mai-model", choices=["MAI-Transcribe-2", "MAI-Transcribe-2.5"],
+                   help="which MAI model to use for this run, overriding the setting")
 
     p = plan_command("plan-segment", cmd_plan_segment, "write cue-splitting tasks")
     p.add_argument("--language")
