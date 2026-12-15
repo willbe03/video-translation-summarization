@@ -86,3 +86,14 @@ def test_a_last_window_past_the_end_of_the_audio_is_empty(two_tracks, tmp_path):
     assert encode_span(two_tracks, Span(4, 9.5, 12.0), tmp_path, track=0,
                        fmt=("libopus", ".ogg", 48_000), last=True) is None
     assert not list(tmp_path.glob("window-0004*"))
+
+
+def test_an_unreadable_last_window_with_real_bytes_is_still_sent(tmp_path, monkeypatch):
+    from vstudio.asr import windows
+
+    out = tmp_path / "window-0009.ogg"
+    out.write_bytes(b"x" * 4096)
+    monkeypatch.setattr(windows.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 1, "", "oops"))
+    assert not windows._holds_no_audio(out)
+    out.write_bytes(b"x" * 100)
+    assert windows._holds_no_audio(out)

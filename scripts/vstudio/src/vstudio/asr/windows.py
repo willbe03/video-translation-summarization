@@ -110,17 +110,18 @@ def encode_span(media: Path, span: Span, out_dir: Path, *, track: int,
         out.unlink(missing_ok=True)
         raise RuntimeError(f"ffmpeg could not cut window {span.index} "
                            f"({span.start:.1f}-{span.end:.1f}s): {result.stderr.strip()[-300:]}")
-    if last and _seconds(out) < 0.05:
+    if last and _holds_no_audio(out):
         out.unlink()
         return None
     return out
 
 
-def _seconds(path: Path) -> float:
-    """Length of an encoded window; unreadable counts as audio, so it is sent."""
+def _holds_no_audio(path: Path) -> bool:
+    """ffprobe cannot read a window with no samples in it at all, so a failed
+    probe counts as empty only for a file no bigger than its headers."""
     result = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration",
                              "-of", "csv=p=0", str(path)], text=True, capture_output=True, check=False)
     try:
-        return float(result.stdout.strip())
+        return float(result.stdout.strip()) < 0.05
     except ValueError:
-        return float("inf")
+        return path.stat().st_size < 512
