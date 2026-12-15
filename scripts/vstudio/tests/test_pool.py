@@ -77,10 +77,11 @@ def test_every_brief_runs_once_with_the_stage_tier_and_worker_prompt(stage, monk
 
 def test_a_free_slot_is_refilled_without_waiting_for_the_slow_worker(stage):
     first = stage.directories[0].name
-    stage({first: {"sleep": 1.0}}, concurrency=2)
+    stage({first: {"sleep": 3.0}}, concurrency=2)
     starts = {c["task"]: c["start"] for c in calls(stage.root)}
     others = sorted(v for k, v in starts.items() if k != first)
-    assert others[-1] - starts[first] < 0.8, "the last brief waited for the slow first one"
+    # Each stand-in is a new Python process, so allow for slow starts on a busy machine.
+    assert others[-1] - starts[first] < 2.5, "the last brief waited for the slow first one"
 
 
 def test_no_more_than_the_limit_run_at_once(stage):
