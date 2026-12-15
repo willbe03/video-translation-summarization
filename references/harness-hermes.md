@@ -105,16 +105,12 @@ default route: a deep stage on the cheap route is the failure that costs
 quality. Each result carries a `route` field; report the routes each stage
 actually ran on.
 
-The independent review after a correction is not a plan stage, but it follows
-the same rule: dispatch it with `"option": "review-claude"`. A task with no
-`option` runs on the default `fast` route, which does not count as the
-independent review; check the result's `route` before reporting a verdict.
-Editing citation times in a worker result is a content correction, not a
-formatting fix, so it needs that review. Send the correction to a
-`review-claude` worker rather than editing it yourself, and have it set each
-time from the word timings in `asr/words.json`: `transcript.md` can hold one
-timestamp block for the whole video, and times estimated from it drift by a
-minute or more.
+The summary review is a deep stage like the others: dispatch every review task
+with `"option": "review-claude"`. A task with no `option` runs on the default
+`fast` route, which does not count as a review; check each result's `route`
+before reporting a verdict. A wrong citation time is a content correction, so
+it comes back as a reviewer's edit and `apply-review` makes it. Never edit it
+yourself.
 
 ## When a worker returns HTTP 401 immediately
 

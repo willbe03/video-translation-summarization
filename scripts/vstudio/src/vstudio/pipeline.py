@@ -17,6 +17,7 @@ from typing import Any, Mapping, Sequence
 
 from vstudio import glossary, prompts, tasks
 from vstudio.media import media_resolution
+from vstudio.review import retire_reviews, split_sections, write_sections
 from vstudio.timestamps import FORBIDDEN_HINT, canonicalize_citations, forbidden_citations, iter_timestamps
 from vstudio.cues import (
     HANGING_SECONDS,
@@ -906,7 +907,5 @@ def apply_synthesize(job: Path) -> Path:
             f"{_ALLOWED_FORM} {FORBIDDEN_HINT} Re-dispatch the synthesize task with the same "
             f"brief, or have a worker correct those citations in that file, then apply again."
         )
-    output = job / "out" / "summary.md"
-    output.parent.mkdir(parents=True, exist_ok=True)
-    output.write_text(text + "\n", encoding="utf-8")
-    return output
+    retire_reviews(job)
+    return write_sections(job, split_sections(text))

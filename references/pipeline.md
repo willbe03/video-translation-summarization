@@ -52,6 +52,7 @@ Summary:
 - [ ] plan-summarize -> dispatch -> apply-summarize
 - [ ] plan-synthesize -> dispatch -> apply-synthesize
 - [ ] check-summary  act on a coverage warning rather than reporting it
+- [ ] plan-review -> dispatch -> apply-review, until a round passes unchanged
 - [ ] timing         report paths and the table
 ```
 
@@ -361,9 +362,36 @@ it.
 
 After `apply-synthesize`, verify that every deep link retains the literal
 source ID with an in-range seek time, and that `citation_problems` is empty.
-Treat `check-summary` as a
-coverage gate, not a grounding or writing-style review; have an independent
-reviewer check claims, uncertain names, attribution and concision as well.
+Treat `check-summary` as a coverage gate, not a grounding or writing-style
+review. The review stage is that review:
+
+```bash
+$VS plan-review "$JOB" --style "<the same instructions>"
+$VS apply-review "$JOB"
+```
+
+`apply-synthesize` keeps the summary as numbered sections, the opening before
+the first `##` heading being section 0. `plan-review` gives the body to up to
+six deep workers in stretches of the video, each with its sections and only the
+transcript they cite, in sentence rows with exact start times, and the opening
+to one more with the moments it cites. A reviewer checks claims, numbers,
+names, who said what and where each citation points, and answers with exact
+edits: a phrase copied from one of its sections and the corrected text.
+`apply-review` applies an edit only when its phrase occurs exactly once in that
+section, lists the rest under `edits_rejected`, writes `out/summary.md` with
+its links again, and keeps every round's results in `summary/reviews/`. An
+edit that only moves a citation later by up to 20 seconds is left out and
+counted under `citations_within_tolerance`, since the citation already
+pointed just before its point. A round applies once, and only to the text it
+was planned on. A new `apply-synthesize` starts the review over at round 1
+and keeps the earlier rounds beside it.
+
+When a round applied or rejected anything, its `verdict` is `fix`: plan the
+next round and run it. The summary is finished when a round passes it
+unchanged, which makes the final text one that fresh reviewers checked as it
+stands. If the third round still has edits, stop and report what they were.
+Never edit the summary yourself; a change made any other way still needs a
+round that passes it.
 
 If the user wants both branches, run the subtitle steps first. The summary
 stage uses the cues when they exist, which gives it better sentence boundaries

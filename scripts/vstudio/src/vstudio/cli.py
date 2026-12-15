@@ -17,7 +17,7 @@ from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from typing import Any
 
-from vstudio import agents, asr, glossary, jobs, pipeline, pool, post, tasks
+from vstudio import agents, asr, glossary, jobs, pipeline, pool, post, review, tasks
 from vstudio.acquire import acquire, describe_source
 from vstudio.cues import join_words
 from vstudio.media import cleanup, media_resolution, resolve_ass_ffmpeg, run, take_frame
@@ -586,22 +586,44 @@ def cmd_apply_synthesize(args: argparse.Namespace) -> int:
         output = pipeline.apply_synthesize(args.job)
     if dispatch is not None:
         jobs.record_timing(args.job, "dispatch-synthesize", dispatch.pop("seconds"), **dispatch)
-    manifest = jobs.read_manifest(args.job)
+    linked, problems = _link_summary(args.job, output)
+    jobs.update_manifest(args.job, stage="summarized", summary=str(output))
+    emit({"summary": str(output), "sections": len(review.load_sections(args.job)),
+          "timestamps_linked": linked, "citation_problems": problems})
+    return 0
+
+
+def _link_summary(job: Path, output: Path) -> tuple[int, list[str]]:
+    """Turn the summary's citations into links that seek the player, in place."""
+    manifest = jobs.read_manifest(job)
     text = output.read_text(encoding="utf-8")
     url, site = str(manifest.get("url") or ""), str(manifest.get("site") or "")
-    linked, problems = 0, []
-    if url:
-        text, problems = linkify_summary(
-            text, url=url, site=site, duration=manifest.get("duration")
-        )
-        # Every citation the pass could turn into a link. Counting the ones
-        # left unlinked instead reports zero, because after the pass those are
-        # exactly the problems.
-        linked = len(iter_timestamps(text, include_linked=True)) - len(problems)
-        output.write_text(text, encoding="utf-8")
-    jobs.update_manifest(args.job, stage="summarized", summary=str(output))
-    emit({"summary": str(output), "timestamps_linked": linked,
-          "citation_problems": problems})
+    if not url:
+        return 0, []
+    text, problems = linkify_summary(text, url=url, site=site, duration=manifest.get("duration"))
+    output.write_text(text, encoding="utf-8")
+    # Every citation the pass could turn into a link. Counting the ones left
+    # unlinked instead reports zero, because after the pass those are exactly
+    # the problems.
+    return len(iter_timestamps(text, include_linked=True)) - len(problems), problems
+
+
+def cmd_plan_review(args: argparse.Namespace) -> int:
+    manifest = jobs.read_manifest(args.job)
+    emit(review.plan_review(
+        args.job,
+        language=(args.language or manifest.get("summary_language")
+                  or manifest.get("source_language") or "English"),
+        instructions=args.style or "",
+        concurrency=args.concurrency,
+    ))
+    return 0
+
+
+def cmd_apply_review(args: argparse.Namespace) -> int:
+    result = apply_stage(args.job, "review", lambda: review.apply_review(args.job))
+    linked, problems = _link_summary(args.job, Path(result["summary"]))
+    emit({**result, "timestamps_linked": linked, "citation_problems": problems})
     return 0
 
 
@@ -846,6 +868,13 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--style")
     job_command("apply-synthesize", cmd_apply_synthesize, "write summary.md and link its timestamps")
     job_command("check-summary", cmd_check_summary, "check that the summary covers the video")
+    p = job_command("plan-review", cmd_plan_review,
+                    "write review tasks over the summary's sections, in stretches of the video")
+    p.add_argument("--language")
+    p.add_argument("--style", help="the user's instructions for the summary, so reviewers hold it to them")
+    p.add_argument("--concurrency", type=int,
+                   help=f"most reviewers for the body; defaults to {review.MAX_REVIEW_TASKS}")
+    job_command("apply-review", cmd_apply_review, "apply the reviewers' edits to the summary")
 
     p = job_command("frame", cmd_frame, "grab a still for a visual question")
     p.add_argument("--at", required=True, help="timestamp such as 00:12:30")

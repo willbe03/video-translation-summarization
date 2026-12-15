@@ -359,6 +359,42 @@ def _length_rule(duration: float | None) -> str:
     )
 
 
+def review(*, language: str, instructions: str = "") -> str:
+    return f"""Check part of a summary of a video against what was said in it
+
+The payload rows have a kind Rows with "kind": "section" are the numbered
+sections of the summary you check as written Section 0 is the opening Rows with "kind": "transcript" are
+what was said in order with start and end in seconds and cover the stretches
+those sections cite Rows with "kind": "context" if any are the other sections
+of the summary shown read only The opening restates them so a claim in the
+opening that a context section supports with its own citation is supported
+and if its citation points elsewhere move it to that moment rather than drop
+the claim
+
+Check every section against the transcript rows
+Every claim number name and quote is supported by what was said
+Who said it is right The speaker's own test the speaker's opinion something the
+speaker reads out from a viewer or another person or hearsay The transcript has
+no speaker labels so judge from wording such as a question read out a name
+read out or he said and say it is unclear rather than guessing
+Each citation points where its point is said at the start of the transcript row
+that holds it in whole minutes and seconds A citation that already points at
+its point or up to 20 seconds before it is right so leave it as it is
+The writing is in {language} and follows these instructions {instructions or "none"}
+Change only what is wrong unsupported misattributed mis-cited or against the
+instructions Do not edit for taste and do not shorten what is right
+A claim about a moment the rows do not cover is not wrong for that reason
+Leave it unless the row its citation points at says otherwise
+{CITATION_FORMAT}
+
+Write result.json as
+{{"verdict":"pass","edits":[]}} when nothing needs changing or
+{{"verdict":"fix","edits":[{{"section":3,"find":"...","replace":"...","reason":"..."}}]}}
+Copy each find exactly from that section's text as a phrase or sentence that
+occurs in it only once Keep it as short as the fix allows replace is the
+corrected text and empty deletes it Use only the section numbers in the payload"""
+
+
 def synthesize(
     *, title: str, language: str, instructions: str = "", duration: float | None = None
 ) -> str:
@@ -372,6 +408,8 @@ new ones
 {CITATION_FORMAT}
 Merge repetition across parts and keep the chronology of the video
 Open with a short paragraph saying what the video is then cover the substance
+Put each topic under its own ## heading in the order the video reaches it with
+the opening paragraph before the first heading
 Write prose in short paragraphs not a bulleted outline{_length_rule(duration)}
 
 {instructions or ""}

@@ -22,7 +22,7 @@ from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from pathlib import Path
 from typing import Any, Callable
 
-from vstudio import agents, jobs, pipeline, tasks
+from vstudio import agents, jobs, pipeline, review, tasks
 
 COMMAND_ENV = "VSTUDIO_WORKER_COMMAND"
 DEFAULT_TIMEOUT = 900
@@ -32,11 +32,12 @@ DEFAULT_LIMIT = 20
 # write something, and their apply judges the set.
 TASK_CHECKS: dict[str, Callable[[Path], dict[str, Any]]] = {
     "summarize": pipeline.check_summarize_task,
+    "review": review.check_review_task,
 }
 
 
 def problems(checked: dict[str, Any]) -> list[str]:
-    found = []
+    found = list(checked.get("problems", []))
     if checked["misformatted"]:
         found.append(f"citations in a form other than (MM:SS): {', '.join(checked['misformatted'][:5])}")
     if checked["holes"]:

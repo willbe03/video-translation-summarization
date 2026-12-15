@@ -62,6 +62,9 @@ STAGES: dict[str, Stage] = {
     "postcheck": Stage("postcheck", "vstudio-worker-deep", "resolve overlapping lines"),
     "summarize": Stage("summarize", "vstudio-worker-standard", "note one part", RESULT_MARKDOWN),
     "synthesize": Stage("synthesize", "vstudio-worker-deep", "assemble the summary", RESULT_MARKDOWN),
+    # Judging claims, attribution and citations against what was said is the
+    # same judgement the assembly made, so it takes the same tier.
+    "review": Stage("review", "vstudio-worker-deep", "check the summary against the transcript"),
 }
 
 
