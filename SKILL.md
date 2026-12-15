@@ -92,9 +92,9 @@ changes the output and that you cannot reasonably assume.
 - Whether to burn the subtitles into the video, which is off unless asked.
 
 Then launch a single subagent using the harness's own delegation mechanism,
-which is `Agent` on Claude Code, `delegate_task` on Hermes, and a request for a
-subagent in your prompt on Codex. Give it exactly this, with the placeholders
-filled in and nothing else added:
+which is `Agent` on Claude Code, `delegate_task` on Hermes, a request for a
+subagent in your prompt on Codex, and the `subagent` tool on Pi. Give it
+exactly this, with the placeholders filled in and nothing else added:
 
 ```
 Run a video job with the video-subtitles-and-summaries skill.
@@ -109,7 +109,8 @@ Burn in: <yes | no>
 
 Read <skill directory>/references/pipeline.md and follow it end to end.
 Read <skill directory>/references/harness-shared.md and the one file for this
-harness: harness-claude-code.md, harness-codex.md or harness-hermes.md.
+harness: harness-claude-code.md, harness-codex.md, harness-hermes.md or
+harness-pi.md.
 Report the output paths, the timing table, and anything that failed.
 ```
 
@@ -142,7 +143,9 @@ every translation, proofreading, segmentation and summary brief to a worker.
 - `references/harness-claude-code.md`: launching workers where `Agent` exists.
 - `references/harness-codex.md`: launching workers in Codex CLI.
 - `references/harness-hermes.md`: launching workers where `delegate_task` exists.
+- `references/harness-pi.md`: launching workers in Pi, through `run-workers`.
 - `references/INSTALL.md`: setup, the local ASR question, credentials, and
   installing the worker definitions.
 
-An orchestrator reads the shared file and its own harness file, never all four.
+An orchestrator reads the shared file and its own harness file, never the
+others.

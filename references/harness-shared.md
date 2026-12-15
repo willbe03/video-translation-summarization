@@ -44,6 +44,7 @@ your own harness file says which of these you are in:
 | Codex, definitions installed | yes | yes |
 | Hermes, model_map routes | yes, by route option | per route, not per tier |
 | Hermes, no routes or one-shot fallback | no, one setting for all | no, one setting for all |
+| Pi, through `run-workers` | yes, by tier | yes, by tier |
 
 The tiers themselves are settings, not code: `vstudio doctor` prints what is
 in force and `vstudio configure --tier` changes it. You do not need to, and

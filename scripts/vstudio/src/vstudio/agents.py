@@ -88,8 +88,11 @@ def parse_tier(value: str) -> tuple[str, str]:
     rather than falling back: a job running on the wrong tier is expensive and
     the only symptom is a bill.
     """
-    model, _, effort = str(value).strip().partition("/")
-    model, effort = model.strip().lower(), effort.strip().lower()
+    model, _, effort = str(value).strip().rpartition("/")
+    model, effort = model.strip(), effort.strip().lower()
+    # A provider-qualified id such as azure/DeepSeek-V4-Flash keeps its case;
+    # an alias such as Opus is folded so a capital does not slip through.
+    model = model if "/" in model else model.lower()
     if not model or not effort:
         raise RuntimeError(f"{value!r} is not a tier; write it as model/effort, e.g. sonnet/low")
     if effort not in {"low", "medium", "high", "xhigh", "max"}:

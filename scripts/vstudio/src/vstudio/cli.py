@@ -17,7 +17,7 @@ from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from typing import Any
 
-from vstudio import agents, asr, glossary, jobs, pipeline, post, tasks
+from vstudio import agents, asr, glossary, jobs, pipeline, pool, post, tasks
 from vstudio.acquire import acquire, describe_source
 from vstudio.cues import join_words
 from vstudio.media import cleanup, media_resolution, resolve_ass_ffmpeg, run, take_frame
@@ -61,6 +61,11 @@ def cmd_configure(args: argparse.Namespace) -> int:
         values[pipeline.CONCURRENCY_ENV] = str(args.concurrency)
     if args.bilibili_en_fallback:
         values[jobs.BILIBILI_EN_FALLBACK_ENV] = "1" if args.bilibili_en_fallback == "on" else "0"
+    if args.worker_command:
+        pool.command(args.worker_command, Path("brief.md"), model="m", effort="e")
+        values[pool.COMMAND_ENV] = args.worker_command
+    if args.worker_command and jobs._unquote(jobs._quote(args.worker_command)) != args.worker_command:
+        raise RuntimeError("the worker command cannot be stored as written; drop the outer quotes")
     for setting in args.tier or []:
         name, _, spec = setting.partition("=")
         name = name.strip().lower()
@@ -529,10 +534,6 @@ def cmd_apply_summarize(args: argparse.Namespace) -> int:
     return 0
 
 
-# Stages whose results can be judged one task at a time, as each worker ends.
-_TASK_CHECKS = {"summarize": pipeline.check_summarize_task}
-
-
 def cmd_check_task(args: argparse.Namespace) -> int:
     """Check one worker's result as soon as it ends, so only that brief goes back."""
     path = Path(args.task).expanduser().resolve()
@@ -540,9 +541,9 @@ def cmd_check_task(args: argparse.Namespace) -> int:
     if not (directory / tasks.BRIEF).is_file():
         raise RuntimeError(f"{args.task} is not a task: pass a brief.md path or its directory")
     stage = directory.parent.name
-    check = _TASK_CHECKS.get(stage)
+    check = pool.TASK_CHECKS.get(stage)
     if check is None:
-        raise RuntimeError(f"check-task covers {', '.join(_TASK_CHECKS)} tasks; "
+        raise RuntimeError(f"check-task covers {', '.join(pool.TASK_CHECKS)} tasks; "
                            f"{directory} is a {stage} task, so run apply-{stage} after the round")
     started = args.started
     try:
@@ -550,16 +551,22 @@ def cmd_check_task(args: argparse.Namespace) -> int:
     except RuntimeError as exc:  # no result written
         tasks.record_attempt(directory, ok=False, started=started, problem=str(exc)[:300])
         raise
-    problems = []
-    if checked["misformatted"]:
-        problems.append(f"citations in a form other than (MM:SS): {', '.join(checked['misformatted'][:5])}")
-    if checked["holes"]:
-        problems.append(f"stretches with no citation: {', '.join(checked['holes'])}")
+    problems = pool.problems(checked)
     attempt = tasks.record_attempt(directory, ok=not problems, started=started,
                                    normalized=checked["normalized"], problem="; ".join(problems))
     emit({"task": str(directory), "stage": stage, "attempt": attempt, "ok": not problems,
           "citations_normalized": checked["normalized"], "problems": problems})
     return 0 if not problems else 1
+
+
+def cmd_run_workers(args: argparse.Namespace) -> int:
+    result = pool.run_stage(
+        args.job, args.stage, template=args.command,
+        concurrency=args.concurrency or pipeline._concurrency(None), retries=args.retries,
+        timeout=args.timeout, only=args.only.split(",") if args.only else None, rerun=args.rerun,
+    )
+    emit(result)
+    return 0 if result["ok"] else 1
 
 
 def cmd_plan_synthesize(args: argparse.Namespace) -> int:
@@ -695,6 +702,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--tier", action="append", metavar="NAME=MODEL/EFFORT",
                    help="what a worker tier means, for example deep=opus/high. Repeatable. "
                         f"Tiers: {', '.join(sorted(agents.TIER_DEFAULTS))}")
+    p.add_argument("--worker-command", metavar="TEMPLATE",
+                   help="how this harness starts one worker, for run-workers; see your harness "
+                        "file. Placeholders: {brief} {task} {model} {effort} {worker_prompt}")
     p.add_argument("--postprocess", choices=["on", "off"],
                    help="whether postprocess snaps and pads the delivered timing; on by default")
     p.add_argument("--snap-gap-ms", type=int,
@@ -809,6 +819,21 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--allow-gaps", action="store_true",
                    help="report uncited stretches instead of refusing them; only after a "
                         "re-dispatch left the same ad or off-topic stretch uncited")
+
+    p = job_command("run-workers", cmd_run_workers,
+                    "run a stage's workers through the harness command, keeping every slot busy")
+    p.add_argument("stage", choices=sorted(tasks.STAGES))
+    p.add_argument("--command", help=f"worker command template; defaults to ${pool.COMMAND_ENV}")
+    p.add_argument("--concurrency", type=int,
+                   help=f"workers at once; defaults to ${pipeline.CONCURRENCY_ENV}, else "
+                        f"{pool.DEFAULT_LIMIT}")
+    p.add_argument("--retries", type=int, default=1,
+                   help="extra attempts for a part that is refused or writes nothing (default 1)")
+    p.add_argument("--timeout", type=float, default=pool.DEFAULT_TIMEOUT,
+                   help=f"seconds before one worker is stopped (default {pool.DEFAULT_TIMEOUT})")
+    p.add_argument("--only", help="comma-separated task names, such as 003,007")
+    p.add_argument("--rerun", action="store_true",
+                   help="run every task again, including those that already pass")
 
     p = sub.add_parser("check-task", help="check one worker's result as soon as it ends")
     p.add_argument("task", help="the task's brief.md or its directory")

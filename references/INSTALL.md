@@ -150,6 +150,8 @@ uv run --project scripts/vstudio vstudio install-agents --harness claude
 ```
 
 Use `--harness codex` on Codex. Hermes needs no files and the command says so.
+Pi needs no files either: set its worker command and tiers instead, as
+`harness-pi.md` shows.
 `--remove` deletes exactly what install wrote and nothing else in that
 directory.
 

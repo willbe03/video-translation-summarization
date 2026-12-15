@@ -46,8 +46,8 @@ which is meant to think less, and it is another reason to mention the restart.
 ## What this harness enforces
 
 A shipped worker has `tools: Read, Write` and names every way of running a
-command in `disallowedTools`, so it cannot run one at all. This is the only
-harness here where the exec ban is real rather than requested.
+command in `disallowedTools`, so it cannot run one at all. Here the exec ban
+is real rather than requested.
 
 `permissionMode: acceptEdits` lets a worker write its result without stopping
 to ask. That grants nothing else, because there is nothing else it can do.

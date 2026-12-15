@@ -37,6 +37,18 @@ def config_path() -> Path:
     return (Path(base) if base else Path.home() / ".config") / "vstudio" / "config.env"
 
 
+def _unquote(value: str) -> str:
+    """One pair of matching quotes around a value is the file's, not the value's."""
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+        return value[1:-1]
+    return value
+
+
+def _quote(value: str) -> str:
+    """Wrap a value that begins or ends with a quote, so reading it back keeps it."""
+    return f'"{value}"' if value[:1] in "\"'" or value[-1:] in "\"'" else value
+
+
 def load_config() -> dict[str, str]:
     """Read the config file into the environment without overriding a real env var.
 
@@ -52,7 +64,7 @@ def load_config() -> dict[str, str]:
         if not line or line.startswith("#") or "=" not in line:
             continue
         key, _, value = line.partition("=")
-        key, value = key.strip(), value.strip().strip("\"'")
+        key, value = key.strip(), _unquote(value.strip())
         values[key] = value
         os.environ.setdefault(key, value)
     return values
@@ -67,11 +79,11 @@ def write_config(values: dict[str, str]) -> Path:
         for line in path.read_text(encoding="utf-8").splitlines():
             if "=" in line and not line.strip().startswith("#"):
                 key, _, value = line.partition("=")
-                merged[key.strip()] = value.strip()
+                merged[key.strip()] = _unquote(value.strip())
     merged.update({k: v for k, v in values.items() if v})
     path.write_text(
         "# Written by `vstudio configure`. Real environment variables win.\n"
-        + "".join(f"{k}={v}\n" for k, v in sorted(merged.items())),
+        + "".join(f"{k}={_quote(v)}\n" for k, v in sorted(merged.items())),
         encoding="utf-8",
     )
     return path

@@ -62,7 +62,8 @@ def _sources() -> list[Path]:
 def test_the_skill_and_its_references_exist():
     assert (SKILL / "SKILL.md").is_file()
     for name in ("pipeline.md", "INSTALL.md", "harness-shared.md",
-                 "harness-claude-code.md", "harness-codex.md", "harness-hermes.md"):
+                 "harness-claude-code.md", "harness-codex.md", "harness-hermes.md",
+                 "harness-pi.md"):
         assert (SKILL / "references" / name).is_file(), name
 
 
@@ -281,6 +282,7 @@ def test_each_harness_has_its_own_file_and_names_its_own_launcher():
         "harness-claude-code.md": "Agent(",
         "harness-codex.md": "~/.codex/agents",
         "harness-hermes.md": "delegate_task(",
+        "harness-pi.md": "--worker-command",
     }
     for name, launcher in launchers.items():
         text = (SKILL / "references" / name).read_text(encoding="utf-8")
@@ -315,7 +317,8 @@ def test_every_harness_file_says_what_it_can_do_about_model_and_effort():
     """A plan asks for a model and an effort. Each platform can honour that to
     a different degree, and an orchestrator reads only its own file, so each
     has to answer the question rather than leaving it to the shared one."""
-    for name in ("harness-claude-code.md", "harness-codex.md", "harness-hermes.md"):
+    for name in ("harness-claude-code.md", "harness-codex.md", "harness-hermes.md",
+                 "harness-pi.md"):
         text = (SKILL / "references" / name).read_text(encoding="utf-8").lower()
         assert "model" in text and "effort" in text, name
 

@@ -62,8 +62,10 @@ A model stage is always three moves.
 1. `plan-<stage>` slices the work into task directories and prints the agent to
    launch and a `dispatch` list of brief paths.
 2. Launch one worker per brief path, all at once, the way your harness file
-   describes. Give each worker its brief path and nothing else, with the worker
-   instructions above it when it has no definition.
+   describes. Where it sets a worker command, `vstudio run-workers` does this
+   step and checks each result as it lands. Give each worker its brief path
+   and nothing else, with the worker instructions above it when it has no
+   definition.
 
    When the plan reports `waves` above one, it also reports `dispatch_at_once`:
    keep at most that many running. If your harness file shows how to start the

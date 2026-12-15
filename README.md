@@ -60,6 +60,7 @@ A third backend is one class with four methods. See
 - `SKILL.md` what the session reads, which mostly says to delegate
 - `references/pipeline.md` the orchestrator's playbook, both branches
 - `references/harness-shared.md` the worker contract, plus one file per harness
+  (Claude Code, Codex, Hermes, Pi)
 - `references/INSTALL.md` setup
 - `scripts/vstudio` the deterministic half, with its own tests
 - `tests/test_skill.py` invariants on the skill itself
