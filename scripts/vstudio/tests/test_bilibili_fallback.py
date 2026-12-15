@@ -101,34 +101,29 @@ def test_an_en_link_is_accepted_as_the_same_video(given, expected):
     assert media.canonical_url(given) == expected
 
 
-def test_acquire_downloads_and_records_the_canonical_url(tmp_path, monkeypatch):
-    seen = []
-    monkeypatch.setattr(acq, "download_video", lambda url, *a, **k: seen.append(url) or (
-        tmp_path / "v.mp4", {"title": "T", "site": "Bilibili"},
-        media.StreamChoice("dash", 480, "480P")))
-    monkeypatch.setattr(acq, "fetch_source_metadata", lambda url, cookies: seen.append(url) or {})
-    monkeypatch.setattr(acq, "probe_media", lambda path: {
-        "has_audio": True, "has_video": True, "width": 854, "height": 480, "duration": 60.0})
-    monkeypatch.setattr(acq, "audio_streams", lambda path: [{"track": 0}])
-    monkeypatch.setattr(acq, "choose_audio_stream", lambda streams, language=None:
-                        {"track": 0, "reason": "only track"})
-    facts = acq.acquire("https://www.bilibili.com/en/video/BV1x/", tmp_path)
-    assert facts["url"] == "https://www.bilibili.com/video/BV1x/"
-    assert seen == ["https://www.bilibili.com/video/BV1x/"] * 2
+def test_empty_page_retry_is_opt_in_and_only_for_bilibili(tmp_path, monkeypatch):
+    def fail(command, **kwargs):
+        return subprocess.CompletedProcess(command, 1, "", "Unable to extract initial state")
 
-
-def test_a_failed_bilibili_inspection_points_at_the_switch_only_when_off(monkeypatch):
-    def fail(command, capture=False):
-        raise subprocess.CalledProcessError(1, command, output="oops")
-    monkeypatch.setattr(media, "run", fail)
+    monkeypatch.setattr(media.subprocess, "run", fail)
     monkeypatch.delenv(jobs.BILIBILI_EN_FALLBACK_ENV, raising=False)
-    for url in ("https://www.bilibili.com/video/BV1x/", "https://b23.tv/BV1x"):
+    for url in ("https://www.bilibili.com/video/BV1x/", "https://b23.tv/BV1x",
+                "https://bili2233.cn/xyz"):
         with pytest.raises(RuntimeError, match="--bilibili-en-fallback on"):
-            media.inspect_url(url)
-    with pytest.raises(RuntimeError) as raised:
-        media.inspect_url("https://space.bilibili.com/123")
-    assert "--bilibili-en-fallback" not in str(raised.value)
+            acq.acquire(url, tmp_path)
     monkeypatch.setenv(jobs.BILIBILI_EN_FALLBACK_ENV, "1")
-    with pytest.raises(RuntimeError) as raised:
-        media.inspect_url("https://www.bilibili.com/video/BV1x/")
-    assert "--bilibili-en-fallback" not in str(raised.value)
+    with pytest.raises(RuntimeError, match="initial state"):
+        acq.acquire("https://youtu.be/abc", tmp_path)
+    calls = []
+
+    def backup(command, capture=False):
+        calls.append(command)
+        if "--json" in command:
+            return subprocess.CompletedProcess(command, 0, '{"streams":{"480p":{"height":480}}}')
+        (tmp_path / "video.mp4").write_bytes(b"video")
+
+    monkeypatch.setattr(media, "run", backup)
+    path, info = media.download_url("https://www.bilibili.com/video/BV1x/", tmp_path,
+                                    audio_only=True, max_height=720)
+    assert path == tmp_path / "video.mp4" and info["format_id"] == "480p"
+    assert len(calls) == 2 and "--format" in calls[1]

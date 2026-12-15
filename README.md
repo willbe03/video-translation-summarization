@@ -29,8 +29,9 @@ nothing else.
 
 ## Installing
 
-Needs `ffmpeg`, `ffprobe` and `uv`. Follow `references/INSTALL.md`, which takes
-a few minutes and asks one question about whether to run ASR locally.
+Needs `ffmpeg`, `ffprobe` and `uv`. Install Node.js or Deno for full YouTube
+support. The project includes yt-dlp and its JavaScript scripts for YouTube.
+Follow `references/INSTALL.md` to choose a transcription backend.
 
 ```bash
 uv sync --project scripts/vstudio

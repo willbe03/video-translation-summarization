@@ -40,6 +40,11 @@ report, through a `writing-style` skill where the harness has one.
 Attribute opinions and reported events to the speaker; do not invent details,
 speaker changes, or technical names from titles, metadata, or uncertain ASR.
 
+For YouTube and Bilibili, pass the original link to `vstudio new`. Use
+`--audio-only` for summaries and transcripts that need no pictures. Keep the
+video for frame checks and burn-in. Let yt-dlp follow short links and select
+the requested part. Do not repeat a failed job with a different share URL.
+
 Preserve the literal source URL and video ID. For a job-specific workspace,
 pass `--job-root` to `new` without changing global settings, and keep task logs
 and temporary files under that job. Workspace selection does not authorize

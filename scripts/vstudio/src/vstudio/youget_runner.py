@@ -19,23 +19,6 @@ from vstudio.jobs import BILIBILI_EN_FALLBACK_ENV, bilibili_en_fallback_enabled
 _STATE = "__INITIAL_STATE__="
 
 
-def _patch_youtube_dethrottle() -> None:
-    """Keep current YouTube URLs usable when you-get's JS regex lags."""
-    from you_get.extractors.youtube import YouTube
-
-    original = YouTube.dethrottle
-
-    def safe_dethrottle(js: str, url: str) -> str:
-        try:
-            return original(js, url)
-        except (KeyError, TypeError, AttributeError):
-            # The n parameter only controls throttling. Leaving it unchanged is
-            # slower but preferable to making the extractor unusable.
-            return url
-
-    YouTube.dethrottle = staticmethod(safe_dethrottle)
-
-
 def _warn(message: str) -> None:
     # stderr, because `--json` callers parse stdout.
     print(f"vstudio: {message}", file=sys.stderr)
@@ -83,7 +66,6 @@ def _patch_bilibili() -> None:
 
 
 def main() -> None:
-    _patch_youtube_dethrottle()
     if bilibili_en_fallback_enabled():
         _patch_bilibili()
     from you_get.__main__ import main as you_get_main

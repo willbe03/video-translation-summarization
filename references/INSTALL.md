@@ -27,6 +27,12 @@ uv sync --project scripts/vstudio
 This installs a few megabytes. The virtual environment lives at
 `scripts/vstudio/.venv`, inside the skill, so removing the skill removes it.
 
+The lockfile includes `yt-dlp[default]` with the Bilibili range-request fix
+and `yt-dlp-ejs`. For YouTube, install a supported version of Node.js or Deno
+on PATH. See [supported versions](https://github.com/yt-dlp/yt-dlp/wiki/EJS).
+`vstudio doctor` reports the installed packages and runtime paths. You do not
+need a separate yt-dlp executable.
+
 ## Step 2: where jobs are written
 
 Jobs hold the downloaded video, the audio, the transcript and every task file,
@@ -64,9 +70,9 @@ outside mainland China, Bilibili can serve a video page without its data, and
 uv run --project scripts/vstudio vstudio configure --bilibili-en-fallback on
 ```
 
-An empty page is then fetched again from `/en/video/`, whose title,
-description, owner and part names are the original language; only the site's
-interface is English. Streams come from the same API either way.
+Only when yt-dlp cannot extract the initial page state does this enable the
+legacy you-get reader. It can retry the page at `/en/video/` and downloads
+a full video even for an audio-only request. It does not retry CDN errors.
 
 ## Step 3: the ASR provider, and the one question to ask
 

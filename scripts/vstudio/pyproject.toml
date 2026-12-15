@@ -5,7 +5,7 @@ description = "Deterministic helpers for the video-subtitles-and-summaries skill
 requires-python = ">=3.11"
 dependencies = [
     "you-get>=0.4.1743",
-    "yt-dlp>=2026.7.4",
+    "yt-dlp[default]>=2026.12.12",
 ]
 
 # Local ASR pulls torch and a 5.5 GB model cache, so it is opt-in. Install with

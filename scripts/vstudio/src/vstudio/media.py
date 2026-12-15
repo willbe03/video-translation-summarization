@@ -6,6 +6,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Mapping, Sequence
@@ -65,71 +66,14 @@ def you_get_command(*args: str) -> list[str]:
 
 
 def canonical_url(url: str) -> str:
-    """The /video/ form of a Bilibili /en/video/ link, the only one you-get accepts.
-
-    Both name the same video, so this changes nothing but the path.
-    """
-    return re.sub(r"(bilibili\.com)/en/video/", r"\1/video/", url, count=1, flags=re.IGNORECASE)
+    """Both Bilibili page paths refer to the same video and part."""
+    return re.sub(r"^(https?://(?:[\w-]+\.)*bilibili\.com)/en/video/", r"\1/video/",
+                  url, count=1, flags=re.IGNORECASE)
 
 
 def is_bilibili_video_url(url: str) -> bool:
-    """A Bilibili video page or a short link to one, the URLs the /en/ retry covers."""
-    return bool(re.search(r"bilibili\.com/video/|b23\.tv/", url, flags=re.IGNORECASE))
-
-
-def is_youtube_url(url: str) -> bool:
-    return bool(re.search(r"(?:youtube\.com|youtu\.be)", url, flags=re.IGNORECASE))
-
-
-def youtube_fallback_metadata(url: str, cookies: Path | None = None) -> dict[str, Any]:
-    """Use yt-dlp only to resolve URLs when you-get's extractor is stale."""
-    command = [sys.executable, "-m", "yt_dlp", "--no-playlist", "-J"]
-    if cookies:
-        command.extend(["--cookies", str(cookies)])
-    command.append(url)
-    result = run(command, capture=True)
-    data = json.loads(result.stdout)
-    streams: dict[str, dict[str, Any]] = {}
-    for item in data.get("formats", []):
-        height = int(item.get("height") or 0)
-        if not height or item.get("vcodec") == "none":
-            continue
-        format_id = str(item["format_id"])
-        codec = str(item.get("vcodec") or "")
-        streams[format_id] = {
-            "quality": f"{height}P {codec}",
-            "height": height,
-            "has_audio": item.get("acodec") not in (None, "none"),
-        }
-    return {
-        "url": url,
-        "title": data.get("title"),
-        "site": "YouTube",
-        "streams": streams,
-        "backend": "you-get-with-yt-dlp-url-resolution",
-    }
-
-
-def inspect_url(url: str, cookies: Path | None = None) -> dict[str, Any]:
-    command = you_get_command("--json")
-    if cookies:
-        command.extend(["--cookies", str(cookies)])
-    command.append(url)
-    try:
-        result = run(command, capture=True)
-        return json.loads(result.stdout)
-    except (subprocess.CalledProcessError, json.JSONDecodeError) as exc:
-        if is_youtube_url(url):
-            return youtube_fallback_metadata(url, cookies)
-        stdout = getattr(exc, "stdout", "") or ""
-        hint = ""
-        if is_bilibili_video_url(url) and not bilibili_en_fallback_enabled():
-            hint = (
-                " Outside mainland China Bilibili can serve a video page without its data. "
-                "`vstudio configure --bilibili-en-fallback on` retries such a page through "
-                "/en/video/, which carries the same original-language metadata."
-            )
-        raise RuntimeError(f"you-get could not inspect the video: {stdout[-1000:]}{hint}") from exc
+    return bool(re.match(r"https?://(?:[\w-]+\.)*(?:bilibili\.com/video/|b23\.tv/|bili2233\.cn/)",
+                         url, flags=re.IGNORECASE))
 
 
 def stream_height(stream_id: str, info: dict[str, Any]) -> int:
@@ -273,282 +217,87 @@ def infer_context(title: str, description: str = "") -> str:
     return context[:MAX_CONTEXT_CHARS]
 
 
-def fetch_source_metadata(url: str, cookies: Path | None = None) -> dict[str, Any]:
-    """Best-effort page metadata via yt-dlp. Never raises, never fails a job."""
-    # Invoke the module, not a bare binary: yt-dlp is installed in the project
-    # venv and is not on PATH, so "yt-dlp" always failed and the best-effort
-    # fallback silently swallowed it.
-    command = [sys.executable, "-m", "yt_dlp", "-J", "--skip-download", "--no-playlist"]
+# Ask for only the fields we use, after merging. Dumping the entire info dict
+# would include signed CDN URLs, request headers and every available format.
+_DOWNLOAD_FIELDS = ("after_move:%(.{filepath,id,title,extractor_key,webpage_url,format_id,"
+                    "format,description,uploader,upload_date,vcodec})j")
+
+
+def download_url(url: str, job_dir: Path, *, audio_only: bool, max_height: int,
+                 cookies: Path | None = None) -> tuple[Path, dict[str, Any]]:
+    """Extract and download in one yt-dlp invocation, including muxed fallback."""
+    job_dir.mkdir(parents=True, exist_ok=True)
+    if cookies is None:
+        return _download(url, job_dir, audio_only, max_height, None)
+    # yt-dlp saves its cookie jar on exit. Leave the supplied file untouched.
+    with tempfile.TemporaryDirectory(dir=job_dir) as scratch:
+        jar = Path(scratch) / "cookies.txt"
+        shutil.copyfile(cookies, jar)
+        return _download(url, job_dir, audio_only, max_height, jar)
+
+
+def _download(url: str, job_dir: Path, audio_only: bool, max_height: int,
+              cookies: Path | None) -> tuple[Path, dict[str, Any]]:
+    # Direct file links can lack height metadata. Check the result with ffprobe.
+    video = f"bestvideo[height<=?{max_height}]+bestaudio/best[height<=?{max_height}]"
+    audio = "bestaudio[audio_channels<=2]/bestaudio"
+    selector = f"{audio}/{video}" if audio_only else video
+    if not audio_only and not is_bilibili_video_url(url) and not re.match(
+        r"https?://(?:[\w-]+\.)*(?:youtube\.com|youtu\.be)/", url, re.IGNORECASE
+    ):
+        # A podcast or direct audio link has no picture to select.
+        selector = f"{video}/bestaudio"
+    command = [
+        sys.executable, "-m", "yt_dlp", "--ignore-config", "--no-playlist",
+        "--playlist-items", "1", "--no-progress", "--no-simulate", "--js-runtimes", "node",
+        "--merge-output-format", "mkv", "--print", _DOWNLOAD_FIELDS,
+        "-P", str(job_dir.resolve()), "-o", "media.%(ext)s", "-f", selector,
+    ]
     if cookies:
-        command += ["--cookies", str(cookies)]
-    command.append(url)
+        command.extend(["--cookies", str(cookies)])
+    result = subprocess.run([*command, "--", url], text=True, capture_output=True)
+    if result.returncode:
+        detail = result.stderr.strip()[-1000:] or f"exit status {result.returncode}"
+        if is_bilibili_video_url(url) and "unable to extract initial state" in detail.lower():
+            if bilibili_en_fallback_enabled():
+                return _retry_empty_bilibili_page(url, job_dir, max_height, cookies)
+            detail += " Try `vstudio configure --bilibili-en-fallback on` for an empty page."
+        raise RuntimeError(f"yt-dlp: {detail}")
     try:
-        result = subprocess.run(command, text=True, capture_output=True, timeout=60, check=False)
-        if result.returncode != 0 or not result.stdout.strip():
-            return {}
-        payload = json.loads(result.stdout)
-    except (subprocess.TimeoutExpired, json.JSONDecodeError, OSError):
-        return {}
-    if not isinstance(payload, dict):
-        return {}
-    return {
-        "description": str(payload.get("description") or "")[:2000],
-        "uploader": str(payload.get("uploader") or ""),
-        "published": str(payload.get("upload_date") or ""),
+        info = json.loads(result.stdout)
+        path = Path(info["filepath"])
+    except (json.JSONDecodeError, KeyError, TypeError) as exc:
+        raise RuntimeError("yt-dlp did not report a single downloaded file") from exc
+    if (path.resolve().parent != job_dir.resolve() or not re.fullmatch(r"media\.[A-Za-z0-9]+", path.name)
+            or path.suffix in {".part", ".ytdl"} or path.is_symlink()
+            or not path.is_file() or not path.stat().st_size):
+        raise RuntimeError("yt-dlp did not save a nonempty file in the job's media directory")
+    # rename_job rewrites the original path prefix, including symlinked roots.
+    return job_dir / path.name, info
+
+
+def _retry_empty_bilibili_page(url: str, job_dir: Path, max_height: int,
+                               cookies: Path | None) -> tuple[Path, dict[str, Any]]:
+    """The opt-in /en/ page reader uses you-get. Never retry a CDN error here."""
+    options = ["--cookies", str(cookies)] if cookies else []
+    try:
+        metadata = json.loads(run(you_get_command("--json", *options, url), capture=True).stdout)
+        choice = choose_stream(metadata, max_height=max_height)
+        run(you_get_command("--force", "--no-caption", "--format", choice.stream_id,
+                            "--output-dir", str(job_dir), "--output-filename", "video",
+                            *options, url), capture=True)
+    except (subprocess.CalledProcessError, json.JSONDecodeError) as exc:
+        detail = (getattr(exc, "stderr", "") or getattr(exc, "stdout", "") or "")[-500:]
+        raise RuntimeError(f"yt-dlp found no initial state; Bilibili /en/ retry failed: {detail}") from exc
+    files = [p for p in job_dir.glob("video.*")
+             if p.suffix.lower() in VIDEO_EXTENSIONS and p.is_file() and p.stat().st_size]
+    if len(files) != 1:
+        raise RuntimeError("Bilibili /en/ retry did not produce one video")
+    return files[0], {
+        "title": metadata.get("title"), "extractor_key": "BiliBili",
+        "webpage_url": metadata.get("url") or url, "format_id": choice.stream_id,
+        "format": choice.quality,
     }
-
-
-def download_youtube_via_direct_urls(
-    url: str,
-    job_dir: Path,
-    metadata: dict[str, Any],
-    choice: StreamChoice,
-    cookies: Path | None,
-) -> Path:
-    """Download a YouTube video with yt-dlp, falling back to anonymous clients.
-
-    YouTube's current GVS PO-token / SABR experiment blocks the default
-    ``android_vr`` client's DASH streams with 403 for many videos, even after a
-    clean metadata extract. Progressive format 18 (360p) on ``android`` /
-    ``mweb`` / ``tv_simply`` still works anonymously, and the unbounded
-    ``web_safari`` client still serves 1080p DASH. We try the preferred stream
-    first, then walk a client/format fallback chain before giving up. Node is
-    enabled as the JS runtime because several clients need it to solve the ``n``
-    code, and ``yt-dlp-ejs`` supplies the challenge solver.
-    """
-    output_template = job_dir / "video.%(ext)s"
-    base = [
-        sys.executable,
-        "-m",
-        "yt_dlp",
-        "--no-playlist",
-        "--no-write-subs",
-        "--no-write-auto-subs",
-        "--js-runtimes",
-        "node",
-        "--merge-output-format",
-        "mkv",
-        "-o",
-        str(output_template),
-    ]
-    if cookies:
-        base.extend(["--cookies", str(cookies)])
-
-    # (client_override, format_selector): tried in order until one downloads.
-    attempts: list[tuple[str | None, str]] = []
-    stream_info = metadata["streams"][choice.stream_id]
-    primary_selector = (
-        choice.stream_id
-        if stream_info.get("has_audio")
-        else f"{choice.stream_id}+bestaudio"
-    )
-    attempts.append((None, primary_selector))
-    # Anonymous fallbacks that bypass the 403/gated DASH path. The unbounded
-    # web_safari client is an opportunistic upgrade (up to 1080p) tried right
-    # after the primary; if it fails it falls through to the reliable progressive
-    # format 18 (360p) on android/mweb/tv_simply.
-    attempts.append(("web_safari", "bv*+ba/b"))
-    for client in ("android", "mweb", "tv_simply"):
-        attempts.append((client, "18"))
-
-    last_error: Exception | None = None
-    for client, selector in attempts:
-        command = list(base)
-        if client:
-            command.extend(["--extractor-args", f"youtube:player_client={client}"])
-            command.extend(["-f", selector])
-        else:
-            command.extend(["-f", selector])
-        command.append(url)
-        try:
-            run(command)
-            candidates = [
-                path
-                for path in job_dir.iterdir()
-                if path.is_file()
-                and path.suffix.lower() in VIDEO_EXTENSIONS
-                and path.name.startswith("video.")
-                and path.stat().st_size > 0
-            ]
-            if candidates:
-                return max(candidates, key=lambda path: path.stat().st_mtime)
-        except subprocess.CalledProcessError as exc:
-            last_error = exc
-            # A failed attempt may leave a partial/zero-byte file; clean it so the
-            # next selector's output doesn't collide.
-            for path in list(job_dir.iterdir()):
-                if path.is_file() and path.name.startswith("video."):
-                    try:
-                        path.unlink()
-                    except OSError:
-                        pass
-            continue
-    detail = str(last_error) if last_error else "no attempt ran"
-    raise RuntimeError(f"yt-dlp could not download the video: {detail}")
-
-
-AUDIO_ONLY_STREAM = StreamChoice(stream_id="audio-only", height=0, quality="audio only")
-_DEFAULT_UA = ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
-               "(KHTML, like Gecko) Chrome/124.0 Safari/537.36")
-
-
-def _audio_file(job_dir: Path) -> Path | None:
-    candidates = [p for p in job_dir.iterdir()
-                  if p.is_file() and p.name.startswith("audio.") and p.stat().st_size > 0
-                  and not p.name.endswith((".part", ".download", ".ytdl"))]
-    return max(candidates, key=lambda p: p.stat().st_mtime) if candidates else None
-
-
-def _clear_audio(job_dir: Path) -> None:
-    for path in list(job_dir.iterdir()):
-        if path.is_file() and path.name.startswith("audio."):
-            path.unlink(missing_ok=True)
-
-
-def _yt_dlp_audio(url: str, job_dir: Path, cookies: Path | None) -> Path | None:
-    # Quiet: progress lines land in the orchestrator's context ahead of the JSON
-    # report, thousands of them on a long download. Errors still reach stderr.
-    # bestaudio only: "/best" would fetch a muxed video into audio.* and report
-    # it as audio-only, ignoring --max-height. A miss returns None instead, and
-    # the caller takes the normal video path.
-    command = [sys.executable, "-m", "yt_dlp", "--no-playlist", "--no-write-subs",
-               "--no-write-auto-subs", "--quiet", "--no-progress", "--js-runtimes", "node",
-               "-f", "bestaudio", "-o", str(job_dir / "audio.%(ext)s")]
-    if cookies:
-        command.extend(["--cookies", str(cookies)])
-    command.append(url)
-    try:
-        run(command)
-    except subprocess.CalledProcessError:
-        _clear_audio(job_dir)
-        return None
-    found = _audio_file(job_dir)
-    if found is None or not _is_audio_only(found):
-        _clear_audio(job_dir)
-        return None
-    return found
-
-
-def _is_audio_only(path: Path) -> bool:
-    try:
-        probe = probe_media(path)
-    except RuntimeError:
-        return False
-    return bool(probe["has_audio"] and not probe["has_video"] and probe["duration"])
-
-
-def _container_suffix(path: Path) -> str:
-    """`.webm` for a Matroska/WebM file, `.m4a` otherwise: DASH audio is one or the other."""
-    result = subprocess.run(
-        ["ffprobe", "-v", "error", "-show_entries", "format=format_name", "-of",
-         "default=noprint_wrappers=1:nokey=1", str(path)],
-        text=True, capture_output=True, check=False,
-    )
-    name = (result.stdout or "").strip().lower()
-    return ".webm" if ("webm" in name or "matroska" in name) else ".m4a"
-
-
-def _dash_audio_urls(metadata: dict[str, Any]) -> list[str]:
-    """The audio half of a DASH stream, which you-get lists as src = [video, audio]."""
-    for info in (metadata.get("streams") or {}).values():
-        src = info.get("src")
-        if (isinstance(src, list) and len(src) == 2 and all(isinstance(part, list) for part in src)
-                and src[1] and all(isinstance(u, str) and u.startswith("http") for u in src[1])):
-            return list(src[1])
-    return []
-
-
-def _fetch_dash_audio(metadata: dict[str, Any], job_dir: Path) -> Path | None:
-    import urllib.request
-
-    urls = _dash_audio_urls(metadata)
-    if not urls:
-        return None
-    extra = metadata.get("extra") if isinstance(metadata.get("extra"), dict) else {}
-    headers = {"Referer": str(extra.get("referer") or metadata.get("url") or ""),
-               "User-Agent": str(extra.get("ua") or _DEFAULT_UA)}
-    target = job_dir / "audio.download"
-    try:
-        with target.open("wb") as out:
-            for part in urls:
-                request = urllib.request.Request(part, headers=headers)
-                with urllib.request.urlopen(request, timeout=60) as response:
-                    while chunk := response.read(1 << 20):
-                        out.write(chunk)
-        # The [video, audio] shape is a guess about the extractor; only a file
-        # that probes as audio with no picture is accepted as the audio track.
-        if not _is_audio_only(target):
-            _clear_audio(job_dir)
-            return None
-        final = target.with_suffix(_container_suffix(target))
-        target.replace(final)
-        return final
-    except Exception:
-        # Any failure, including a connection dropped mid-body (IncompleteRead is
-        # not an OSError), falls back to the video path with nothing left behind.
-        _clear_audio(job_dir)
-        return None
-
-
-def download_audio(
-    url: str,
-    job_dir: Path,
-    *,
-    cookies: Path | None = None,
-    metadata: dict[str, Any] | None = None,
-) -> Path | None:
-    """Fetch only the audio track, for a job that will never look at the picture.
-
-    A summary needs the speech and nothing else, and the video stream is most of
-    the bytes. Returns None when the site offers no separate audio track or the
-    fetch fails, so the caller can fall back to the full download.
-    """
-    metadata = metadata if metadata is not None else inspect_url(url, cookies)
-    job_dir.mkdir(parents=True, exist_ok=True)
-    if metadata.get("backend") == "you-get-with-yt-dlp-url-resolution":
-        return _yt_dlp_audio(url, job_dir, cookies)
-    return _fetch_dash_audio(metadata, job_dir) or (
-        _yt_dlp_audio(url, job_dir, cookies) if is_youtube_url(url) else None)
-
-
-def download_video(
-    url: str,
-    job_dir: Path,
-    *,
-    cookies: Path | None = None,
-    max_height: int = 720,
-    metadata: dict[str, Any] | None = None,
-) -> tuple[Path, dict[str, Any], StreamChoice]:
-    metadata = metadata if metadata is not None else inspect_url(url, cookies)
-    choice = choose_stream(metadata, max_height=max_height)
-    job_dir.mkdir(parents=True, exist_ok=True)
-    if metadata.get("backend") == "you-get-with-yt-dlp-url-resolution":
-        video = download_youtube_via_direct_urls(url, job_dir, metadata, choice, cookies)
-        return video, metadata, choice
-
-    command = you_get_command(
-        "--force",
-        "--no-caption",
-        "--format",
-        choice.stream_id,
-        "--output-dir",
-        str(job_dir),
-        "--output-filename",
-        "video",
-    )
-    if cookies:
-        command.extend(["--cookies", str(cookies)])
-    command.append(url)
-    run(command)
-
-    candidates = [
-        path
-        for path in job_dir.iterdir()
-        if path.is_file() and path.suffix.lower() in VIDEO_EXTENSIONS and path.name.startswith("video")
-    ]
-    if not candidates:
-        raise RuntimeError("you-get completed but no video file was found")
-    return max(candidates, key=lambda path: path.stat().st_mtime), metadata, choice
 
 
 def extract_chunks(video: Path, temp_dir: Path, chunk_seconds: int = 45) -> list[Path]:
@@ -748,7 +497,8 @@ def probe_media(path: Path) -> dict[str, Any]:
     result = subprocess.run(
         [
             "ffprobe", "-v", "error", "-show_entries",
-            "stream=codec_type,width,height", "-show_entries", "format=duration",
+            "stream=codec_type,width,height:stream_disposition=attached_pic",
+            "-show_entries", "format=duration",
             "-of", "json", str(path),
         ],
         text=True,
@@ -759,7 +509,8 @@ def probe_media(path: Path) -> dict[str, Any]:
         raise RuntimeError(f"ffprobe cannot read {path}: {result.stderr.strip()[:200]}")
     payload = json.loads(result.stdout or "{}")
     streams = payload.get("streams") or []
-    video = next((s for s in streams if s.get("codec_type") == "video"), None)
+    video = next((s for s in streams if s.get("codec_type") == "video"
+                  and not (s.get("disposition") or {}).get("attached_pic")), None)
     duration = payload.get("format", {}).get("duration")
     return {
         "has_audio": any(s.get("codec_type") == "audio" for s in streams),

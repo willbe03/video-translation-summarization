@@ -19,7 +19,7 @@ Layout:
 - `cli.py` commands, one per pipeline step
 - `jobs.py` job directories, the config file, stage timing
 - `acquire.py` URL or local file to media plus metadata
-- `media.py` ffmpeg, ffprobe, downloads, frames, cleanup
+- `media.py` yt-dlp downloads, ffmpeg, ffprobe, frames, cleanup
 - `asr/` the backend contract, the registry, and the scheduler that runs them
 - `pipeline.py` plan and apply for every model stage
 - `prompts.py` what each worker is told

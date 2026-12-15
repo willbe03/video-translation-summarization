@@ -13,6 +13,7 @@ import json
 import os
 import subprocess
 import sys
+from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from typing import Any
 
@@ -96,7 +97,12 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         },
         "providers": {},
     }
-    for name in ("ffmpeg", "ffprobe"):
+    for package in ("yt-dlp", "yt-dlp-ejs"):
+        try:
+            report[package.replace("-", "_")] = version(package)
+        except PackageNotFoundError:
+            report[package.replace("-", "_")] = None
+    for name in ("ffmpeg", "ffprobe", "node", "deno"):
         found = subprocess.run(["which", name], capture_output=True, text=True).stdout.strip()
         report[name] = found or None
     try:
@@ -682,7 +688,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--language", help="expected spoken language, which picks the audio "
                                       "track on a file that carries several")
     p.add_argument("--audio-only", action="store_true",
-                   help="summary-only jobs from a URL: fetch just the audio track, falling "
+                   help="speech-only jobs from a URL: fetch just the audio track, falling "
                         "back to the full video when the site has no separate audio. Leaves "
                         "no picture for burn-in or `frame`")
     p.set_defaults(handler=cmd_new)

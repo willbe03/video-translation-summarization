@@ -83,21 +83,23 @@ $VS new "<source>" --title "<title if the user gave one>"
 ```
 
 It prints the job directory, which every later command takes as `$JOB`. A
-Bilibili `/en/video/` link is treated as the `/video/` link for the same video.
-When `new` fails on Bilibili with a hint about `--bilibili-en-fallback`, the
-machine is outside mainland China; see INSTALL.md, then run `new` again. A URL
-is downloaded into the job; a local file is used where it sits and is
-never copied or deleted. When the user supplies a job-specific artifact root,
-add `--job-root "<absolute workspace path>"` to `new`; do not run `configure`
-to change the global artifact setting.
+local file stays where it is and is never copied or deleted. For a specific
+workspace add `--job-root "<absolute workspace path>"` to `new` rather than
+changing the global artifact setting.
 
-For a summary-only job from a URL, add `--audio-only`. It fetches just the
-audio track (Bilibili's DASH audio, YouTube's best audio format), about half
-the bytes; on Bilibili it also skips the second page extraction the video path
-makes. On a site with no separate audio it falls back to the full video by
-itself, and the output's `audio_only` says which happened. Leave it off when
-subtitles will be burned in or the user may ask about what is on screen: an
-audio-only job has no picture for `frame` or `postprocess --burn`.
+For a summary or transcription that needs no pictures, add `--audio-only`.
+Leave it off for `frame` or `postprocess --burn`. Give yt-dlp the original
+YouTube or Bilibili link, including the part number. It follows short links,
+prefers mono or stereo when channel counts are known, then tries any separate
+audio. If none is available it selects video within `--max-height` (default
+720 pixels).
+The report's `audio_only` field says what was actually downloaded.
+
+Do not run a separate metadata lookup or retry the same link in long form.
+The manifest keeps the original source and a seekable URL for citations.
+If yt-dlp cannot extract the initial Bilibili page state, see INSTALL.md for
+the optional `--bilibili-en-fallback` setting. A failed download is not a
+missing format: report the actual error rather than fetching the whole video.
 
 It also picks which audio track to transcribe. One track needs no thought. When
 a file carries several, the output lists them all with `audio_track_reason`

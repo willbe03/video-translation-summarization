@@ -7,18 +7,15 @@ disk. Nothing else in the pipeline needs to know which it was.
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Any
 
 from vstudio.media import (
-    AUDIO_ONLY_STREAM,
     audio_streams,
     canonical_url,
     choose_audio_stream,
-    download_audio,
-    download_video,
-    inspect_url,
-    fetch_source_metadata,
+    download_url,
     infer_context,
     is_local_source,
     probe_media,
@@ -50,6 +47,20 @@ def _audio_choice(media: Path, language: str | None) -> dict[str, Any]:
     }
 
 
+def _citation_url(source: str, info: dict[str, Any]) -> str:
+    """Link to the selected part, without share parameters or an old seek time."""
+    site = str(info.get("extractor_key") or "").lower()
+    video_id = str(info.get("id") or "")
+    if site == "bilibili":
+        match = re.fullmatch(r"(BV[a-zA-Z0-9]+)(?:_p(\d+))?", video_id)
+        if match:
+            part = f"?p={match[2]}" if match[2] else ""
+            return f"https://www.bilibili.com/video/{match[1]}/{part}"
+    if site == "youtube" and re.fullmatch(r"[\w-]+", video_id):
+        return f"https://www.youtube.com/watch?v={video_id}"
+    return canonical_url(info.get("webpage_url") or source)
+
+
 def acquire(
     source: str,
     job: Path,
@@ -60,8 +71,6 @@ def acquire(
     audio_only: bool = False,
 ) -> dict[str, Any]:
     described = describe_source(source)
-    if described["kind"] == "url":
-        source = canonical_url(source)
     if described["kind"] == "local":
         media = Path(described["path"])
         probe = probe_media(media)
@@ -83,32 +92,34 @@ def acquire(
             **_audio_choice(media, language),
         }
 
-    fetched_audio_only = False
-    if audio_only:
-        # One inspection serves both paths, so falling back costs no second lookup.
-        metadata = inspect_url(source, cookies)
-        audio = download_audio(source, job / "media", cookies=cookies, metadata=metadata)
-        if audio is not None:
-            media, choice, fetched_audio_only = audio, AUDIO_ONLY_STREAM, True
-        else:
-            media, metadata, choice = download_video(
-                source, job / "media", cookies=cookies, max_height=max_height, metadata=metadata)
-    else:
-        media, metadata, choice = download_video(
-            source, job / "media", cookies=cookies, max_height=max_height)
-    page = fetch_source_metadata(source, cookies)
-    title = str(metadata.get("title") or media.stem)
+    media, info = download_url(canonical_url(source), job / "media", cookies=cookies,
+                               max_height=max_height, audio_only=audio_only)
+    title = str(info.get("title") or media.stem)
+    page = {
+        "description": str(info.get("description") or "")[:2000],
+        "uploader": str(info.get("uploader") or ""),
+        "published": str(info.get("upload_date") or ""),
+    }
     probe = probe_media(media)
+    if not probe["has_audio"] or not probe["duration"]:
+        raise RuntimeError("downloaded media has no usable audio or duration")
+    if probe["has_video"]:
+        if info.get("vcodec") == "none" or (probe["height"] or 0) > max_height:
+            raise RuntimeError("downloaded video does not match the selected format")
+    elif not audio_only and info.get("vcodec") != "none":
+        raise RuntimeError("downloaded media has no picture; expected a video")
     return {
         "source": source,
         "source_kind": "url",
-        "url": source,
-        "site": metadata.get("site") or "",
+        "url": _citation_url(source, info),
+        "site": info.get("extractor_key") or "",
+        "video_id": info.get("id") or "",
         "media": str(media),
         "media_borrowed": False,
         "title": title,
-        "stream": {"id": choice.stream_id, "height": choice.height, "quality": choice.quality},
-        "audio_only": fetched_audio_only,
+        "stream": {"id": info.get("format_id"), "height": probe["height"] or 0,
+                   "quality": info.get("format") or ""},
+        "audio_only": not probe["has_video"],
         "duration": probe["duration"],
         "has_video": probe["has_video"],
         "width": probe["width"],
